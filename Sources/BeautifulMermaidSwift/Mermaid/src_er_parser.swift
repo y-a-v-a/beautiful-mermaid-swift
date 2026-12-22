@@ -117,7 +117,7 @@ private func _parseErDiagramEntry(_ lines: [String]) throws -> ErDiagram {
             continue
         }
 
-        if let id = _firstGroup(#"^(\S+)\s*\{$"#, rawLine) {
+        if let id = _firstGroup(#"^("[^"]+"|\S+?)\s*\{$"#, rawLine).map(_unquoted) {
             _ = _ensureEntity(&entityMap, &entityOrder, id)
             currentEntityId = id
             continue
@@ -172,10 +172,10 @@ private func _parseAttribute(_ line: String) -> ErAttribute? {
 }
 
 private func _parseRelationshipLine(_ line: String) -> ErRelationship? {
-    guard let groups = _groups(#"^(\S+)\s+([|o}{]+(?:--|\.\.)[|o}{]+)\s+(\S+)\s*:\s*(.+)$"#, line),
-          let entity1 = groups[safe: 1],
+    guard let groups = _groups(#"^("[^"]+"|\S+)\s+([|o}{]+(?:--|\.\.)[|o}{]+)\s+("[^"]+"|\S+?)\s*:\s*(.+)$"#, line),
+          let entity1 = groups[safe: 1].map(_unquoted),
           let cardinalityStr = groups[safe: 2],
-          let entity2 = groups[safe: 3],
+          let entity2 = groups[safe: 3].map(_unquoted),
           let rawLabel = groups[safe: 4]
     else {
         return nil
@@ -204,12 +204,18 @@ private func _parseRelationshipLine(_ line: String) -> ErRelationship? {
 }
 
 private func _parseCardinality(_ raw: String) -> Cardinality? {
-    let sorted = String(raw.sorted())
-    if sorted == "||" { return "one" }
-    if sorted == "o|" { return "zero-one" }
-    if sorted == "|}" || sorted == "{|" { return "many" }
-    if sorted == "{o" || sorted == "o{" { return "zero-many" }
-    return nil
+    // The symbols mirror each other on either side of the line: `}o--o{`.
+    switch raw {
+    case "||": return "one"
+    case "|o", "o|": return "zero-one"
+    case "}|", "|{", "|}", "{|": return "many"
+    case "}o", "o{", "o}", "{o": return "zero-many"
+    default: return nil
+    }
+}
+
+private func _unquoted(_ name: String) -> String {
+    name.count > 2 && name.hasPrefix("\"") && name.hasSuffix("\"") ? String(name.dropFirst().dropLast()) : name
 }
 
 private func _firstGroup(_ pattern: String, _ value: String, caseInsensitive: Bool = false) -> String? {
