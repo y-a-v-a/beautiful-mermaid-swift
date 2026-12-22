@@ -2,8 +2,11 @@ import XCTest
 @testable import BeautifulMermaid
 
 final class BeautifulMermaidSwiftTests: XCTestCase {
-    func testVersionIsNonEmpty() {
-        XCTAssertFalse(MermaidRenderer.version.isEmpty)
+    /// The version in the code was still 0.1.1 when 1.0 was released.
+    func testVersionIsTheNewestOneInTheChangelog() throws {
+        let changelog = ExporterPaths.repository.appendingPathComponent("CHANGELOG.md")
+        let lines = try String(contentsOf: changelog, encoding: .utf8).components(separatedBy: "\n")
+        XCTAssertEqual(lines.first { $0.hasPrefix("## ") }, "## \(MermaidRenderer.version)")
     }
 
     func testFlowSvgContainsNodes() throws {
