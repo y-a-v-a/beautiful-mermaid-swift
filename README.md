@@ -38,7 +38,7 @@ Add BeautifulMermaid to your `Package.swift`:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/lukilabs/beautiful-mermaid-swift", from: "1.0.0")
+    .package(url: "https://github.com/y-a-v-a/beautiful-mermaid-swift", from: "2.0.0")
 ]
 ```
 
