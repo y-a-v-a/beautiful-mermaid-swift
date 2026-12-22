@@ -1170,12 +1170,14 @@ public func layoutGraphSync(
     _ graph: MermaidGraph,
     config: LayoutConfig
 ) throws -> PositionedGraph {
-    return try _layoutGraphSyncWithConfig(graph, config)
+    return try layoutGraphSync(graph, config: config, engine: elkLayoutSync)
 }
 
-private func _layoutGraphSyncWithConfig(
+/// Errors of the engine reach the caller. A layout that needs too long ends in `ELK.Error.timedOut`.
+func layoutGraphSync(
     _ graph: MermaidGraph,
-    _ config: LayoutConfig
+    config: LayoutConfig,
+    engine: (ElkNode) throws -> ElkNode
 ) throws -> PositionedGraph {
     guard let parsed = graph.payload as? _ParsedGraph else {
         return PositionedGraph(diagram: graph)
@@ -1192,15 +1194,8 @@ private func _layoutGraphSyncWithConfig(
     // Override ELK spacing options with LayoutConfig values
     _applyLayoutConfig(config, to: &elkGraph)
 
-    do {
-        let laidOut = try elkLayoutSync(elkGraph)
-        return _extractPositionedGraph(parsed, laidOut, diagramType: graph.type)
-    } catch {
-        var flatGraph = _buildFlatElkGraph(parsed)
-        _applyLayoutConfig(config, to: &flatGraph)
-        let laidOut = try elkLayoutSync(flatGraph)
-        return _extractPositionedGraph(parsed, laidOut, diagramType: graph.type)
-    }
+    let laidOut = try engine(elkGraph)
+    return _extractPositionedGraph(parsed, laidOut, diagramType: graph.type)
 }
 
 /// Patch ELK layout options on a built graph with LayoutConfig values.
@@ -1367,101 +1362,12 @@ private func _buildElkGraphNoCrossEdges(_ graph: _ParsedGraph) -> _ElkNode {
     ]
 }
 
-private func _buildFlatElkGraph(_ graph: _ParsedGraph) -> _ElkNode {
-    var children: [[String: Any]] = []
-    for entry in graph.nodesInOrder {
-        let size = _nodeSize(entry.node)
-        children.append([
-            "id": entry.id,
-            "width": size.width,
-            "height": size.height
-        ])
-    }
-    var edges: [[String: Any]] = []
-    for (idx, edge) in graph.edges.enumerated() {
-        var out: [String: Any] = [
-            "id": "e\(idx)",
-            "sources": [edge.source],
-            "targets": [edge.target]
-        ]
-        if let label = edge.label, !label.isEmpty {
-            let m = original_src_text_metrics.measureMultilineText(
-                label,
-                fontSize: original_src_styles.FONT_SIZES.edgeLabel,
-                fontWeight: original_src_styles.FONT_WEIGHTS.edgeLabel
-            )
-            out["labels"] = [[
-                "text": label,
-                "width": m.width + 8,
-                "height": m.height + 6,
-                "layoutOptions": [
-                    "elk.edgeLabels.inline": "true",
-                    "elk.edgeLabels.placement": "CENTER"
-                ]
-            ] as [String: Any]]
-        }
-        edges.append(out)
-    }
-    return [
-        "id": "root",
-        "layoutOptions": [
-            "elk.algorithm": "layered",
-            "elk.direction": _mapDirection(graph.direction),
-            "elk.spacing.nodeNode": "28",
-            "elk.spacing.edgeEdge": "12",
-            "elk.layered.spacing.nodeNodeBetweenLayers": "48",
-            "elk.layered.spacing.edgeEdgeBetweenLayers": "12",
-            "elk.layered.spacing.edgeNodeBetweenLayers": "12",
-            "elk.padding": "[top=40,left=40,bottom=40,right=40]",
-            "elk.edgeRouting": "ORTHOGONAL",
-            "elk.contentAlignment": "H_CENTER V_CENTER",
-            "elk.layered.nodePlacement.bk.fixedAlignment": "BALANCED",
-            "elk.layered.considerModelOrder.strategy": "NODES_AND_EDGES",
-            "elk.layered.thoroughness": "3",
-            "elk.layered.compaction.postCompaction.strategy": "LEFT_RIGHT_CONSTRAINT_LOCKING",
-            "elk.layered.highDegreeNodes.treatment": "true",
-            "elk.layered.highDegreeNodes.threshold": "8",
-            "elk.randomSeed": "1"
-        ],
-        "children": children,
-        "edges": edges
-    ]
-}
-
 private func _layoutGraphSyncFromLayoutEngine(
     _ graph: MermaidGraph,
     _ options: RenderOptions
 ) throws -> PositionedGraph {
     _ = options
-    guard let parsed = graph.payload as? _ParsedGraph else {
-        return PositionedGraph(diagram: graph)
-    }
-    // Matching TS: use SEPARATE when any subgraph has a direction override,
-    // INCLUDE_CHILDREN otherwise (simpler cross-hierarchy edge routing).
-    if !parsed.subgraphs.isEmpty {
-        let hasDirectionOverride = parsed.subgraphs.contains(where: { $0.direction != nil })
-        let elkGraph: _ElkNode
-        if hasDirectionOverride {
-            // SEPARATE mode: port-based edge splitting for proper direction handling
-            elkGraph = _buildElkGraph(parsed)
-        } else {
-            // INCLUDE_CHILDREN mode: ELK handles cross-hierarchy edges natively
-            elkGraph = _buildElkGraphNoCrossEdges(parsed)
-        }
-        do {
-            let laidOut = try elkLayoutSync(elkGraph)
-            return _extractPositionedGraph(parsed, laidOut, diagramType: graph.type)
-        } catch {
-            // Fallback: fully flat layout
-            let flatGraph = _buildFlatElkGraph(parsed)
-            let laidOut = try elkLayoutSync(flatGraph)
-            return _extractPositionedGraph(parsed, laidOut, diagramType: graph.type)
-        }
-    }
-    // No subgraphs — use the standard flat graph builder
-    let elkGraph = _buildElkGraph(parsed)
-    let laidOut = try elkLayoutSync(elkGraph)
-    return _extractPositionedGraph(parsed, laidOut, diagramType: graph.type)
+    return try layoutGraphSync(graph, config: LayoutConfig())
 }
 
 private func _layoutGraphWithDiagnosticsSyncFromLayoutEngine(

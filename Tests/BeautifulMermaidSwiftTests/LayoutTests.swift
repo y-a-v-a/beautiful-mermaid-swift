@@ -31,6 +31,22 @@ final class LayoutTests: XCTestCase {
         }
     }
 
+    /// A diagram that is too large for ELK's time limit used to be drawn without its subgraphs.
+    func testEngineErrorsReachTheCaller() throws {
+        struct EngineError: Error {}
+        for source in ["graph TD\nsubgraph S\nA --> B\nend", "graph TD\nsubgraph S\ndirection LR\nA --> B\nend"] {
+            let graph = try MermaidParser.parse(source)
+            var calls = 0
+            XCTAssertThrowsError(try layoutGraphSync(graph, config: LayoutConfig()) { elkGraph in
+                calls += 1
+                // Only the first layout fails, so that a second attempt would hide the error.
+                if calls == 1 { throw EngineError() }
+                return elkGraph
+            }, source) { XCTAssertTrue($0 is EngineError, "\($0)") }
+            XCTAssertEqual(calls, 1, source)
+        }
+    }
+
     /// Dictionary order differs between processes but also between instances, so a few runs are enough
     /// to notice output that depends on it.
     func testOutputIsTheSameEveryTime() throws {

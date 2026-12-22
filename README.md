@@ -658,6 +658,10 @@ let renderer = MermaidImageRenderer()
 renderer.layoutConfig = config
 ```
 
+### Time Limit
+
+A layout stops after 30 seconds and throws an error. Diagrams with several hundred nodes in subgraphs can reach that limit.
+
 ### Layout Directions
 
 Specify direction in your Mermaid code:
