@@ -24,6 +24,9 @@ public enum VerticalAlignment {
 
 public class LabelRenderer {
 
+    /// Height of a line of text, relative to the font size. The SVG renderer uses the same value.
+    static let lineHeightRatio: CGFloat = 1.3
+
     public init() {}
 
     public func drawText(
@@ -36,25 +39,13 @@ public class LabelRenderer {
     ) {
         guard !text.isEmpty else { return }
 
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: font,
-            .foregroundColor: color
-        ]
-
-        let attributedString = NSAttributedString(string: text, attributes: attributes)
-        let size = attributedString.size()
-
-        var x = point.x
-        let y = point.y - size.height / 2
-
-        switch alignment {
-        case .left: break
-        case .center: x = point.x - size.width / 2
-        case .right: x = point.x - size.width
-        }
-
-        let rect = CGRect(x: x, y: y, width: size.width, height: size.height)
-        drawAttributedString(attributedString, in: rect, context: context)
+        let line = attributedLine(text, font: font, color: color)
+        let size = line.size()
+        let origin = CGPoint(
+            x: originX(of: size.width, at: point.x, alignment: alignment),
+            y: point.y - size.height / 2
+        )
+        drawAttributedString(line, in: CGRect(origin: origin, size: size), context: context)
     }
 
     public func drawText(
@@ -68,64 +59,17 @@ public class LabelRenderer {
     ) {
         guard !text.isEmpty else { return }
 
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: font,
-            .foregroundColor: color
-        ]
-
-        let attributedString = NSAttributedString(string: text, attributes: attributes)
-        let size = attributedString.size()
-
-        var x = rect.minX
-        var y = rect.minY
-
-        switch alignment {
-        case .left: x = rect.minX
-        case .center: x = rect.minX + (rect.width - size.width) / 2
-        case .right: x = rect.maxX - size.width
-        }
-
+        let line = attributedLine(text, font: font, color: color)
+        let size = line.size()
+        let y: CGFloat
         switch verticalAlignment {
         case .top: y = rect.minY
-        case .center: y = rect.minY + (rect.height - size.height) / 2
+        case .center: y = rect.midY - size.height / 2
         case .bottom: y = rect.maxY - size.height
         }
 
-        let drawRect = CGRect(x: x, y: y, width: size.width, height: size.height)
-        drawAttributedString(attributedString, in: drawRect, context: context)
-    }
-
-    // MARK: - Private Drawing
-
-    private func drawAttributedString(
-        _ attributedString: NSAttributedString,
-        in rect: CGRect,
-        context: CGContext
-    ) {
-        context.saveGState()
-
-        #if targetEnvironment(macCatalyst) || canImport(UIKit)
-        attributedString.draw(in: rect)
-        #elseif canImport(AppKit)
-        let centerY = rect.midY
-        context.translateBy(x: 0, y: centerY)
-        context.scaleBy(x: 1, y: -1)
-        context.translateBy(x: 0, y: -centerY)
-
-        // Ensure NSGraphicsContext is available (required for NSAttributedString.draw).
-        // flipped: false because the local CTM unflip above restored y=0-at-bottom.
-        let needsContext = NSGraphicsContext.current == nil
-        if needsContext {
-            let nsCtx = NSGraphicsContext(cgContext: context, flipped: false)
-            NSGraphicsContext.current = nsCtx
-        }
-        attributedString.draw(in: rect)
-        if needsContext {
-            NSGraphicsContext.current = nil
-        }
-        #endif
-
-        context.restoreGState()
+        let origin = CGPoint(x: originX(of: size.width, in: rect, alignment: alignment), y: y)
+        drawAttributedString(line, in: CGRect(origin: origin, size: size), context: context)
     }
 
     /// Draw multiline text (newline-separated) with each line individually positioned,
@@ -143,41 +87,107 @@ public class LabelRenderer {
         guard !text.isEmpty else { return }
 
         let lines = text.components(separatedBy: "\n")
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: font,
-            .foregroundColor: color
-        ]
+        let lineHeight = font.pointSize * Self.lineHeightRatio
+        let firstCenterY = rect.midY - CGFloat(lines.count - 1) / 2 * lineHeight
 
-        // Match TS: lineHeight = fontSize * LINE_HEIGHT_RATIO (1.3)
-        let fontSize = font.pointSize
-        let lineHeight = fontSize * 1.3
-
-        // Total block height and vertical start, centered on rect.midY
-        let blockHeight = CGFloat(lines.count) * lineHeight
-        let startY = rect.midY - blockHeight / 2
-
-        for (i, line) in lines.enumerated() {
-            guard !line.isEmpty else { continue }
-            let attrStr = NSAttributedString(string: line, attributes: attributes)
-            let size = attrStr.size()
-
-            let y = startY + CGFloat(i) * lineHeight
-            var x: CGFloat
-            switch alignment {
-            case .left:   x = rect.minX
-            case .center: x = rect.midX - size.width / 2
-            case .right:  x = rect.maxX - size.width
-            }
-
-            let lineRect = CGRect(x: x, y: y, width: size.width, height: size.height)
-            drawAttributedString(attrStr, in: lineRect, context: context)
+        for (index, text) in lines.enumerated() where !text.isEmpty {
+            let line = attributedLine(text, font: font, color: color)
+            let size = line.size()
+            let origin = CGPoint(
+                x: originX(of: size.width, in: rect, alignment: alignment),
+                y: firstCenterY + CGFloat(index) * lineHeight - size.height / 2
+            )
+            drawAttributedString(line, in: CGRect(origin: origin, size: size), context: context)
         }
     }
 
     // MARK: - Text Measurement
 
+    /// The size of a label as it is drawn: without its formatting tags, one line per newline.
     public func measureText(_ text: String, font: BMFont) -> CGSize {
-        let attributes: [NSAttributedString.Key: Any] = [.font: font]
-        return NSAttributedString(string: text, attributes: attributes).size()
+        let sizes = text.components(separatedBy: "\n").map { attributedLine($0, font: font).size() }
+        let width = sizes.map(\.width).max() ?? 0
+        guard sizes.count > 1 else { return CGSize(width: width, height: sizes.first?.height ?? 0) }
+        return CGSize(width: width, height: CGFloat(sizes.count) * font.pointSize * Self.lineHeightRatio)
+    }
+
+    // MARK: - Private
+
+    private func originX(of width: CGFloat, at x: CGFloat, alignment: TextAlignment) -> CGFloat {
+        switch alignment {
+        case .left: return x
+        case .center: return x - width / 2
+        case .right: return x - width
+        }
+    }
+
+    private func originX(of width: CGFloat, in rect: CGRect, alignment: TextAlignment) -> CGFloat {
+        switch alignment {
+        case .left: return rect.minX
+        case .center: return rect.midX - width / 2
+        case .right: return rect.maxX - width
+        }
+    }
+
+    /// One line of a label, with its `<b>`, `<i>`, `<u>` and `<s>` tags turned into attributes.
+    private func attributedLine(_ text: String, font: BMFont, color: BMColor? = nil) -> NSAttributedString {
+        let line = NSMutableAttributedString()
+        for segment in original_src_multiline_utils.parseInlineFormatting(text) {
+            var attributes: [NSAttributedString.Key: Any] = [
+                .font: styledFont(font, bold: segment.bold, italic: segment.italic)
+            ]
+            attributes[.foregroundColor] = color
+            if segment.underline {
+                attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue
+            }
+            if segment.strikethrough {
+                attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
+            }
+            line.append(NSAttributedString(string: segment.text, attributes: attributes))
+        }
+        return line
+    }
+
+    private func styledFont(_ font: BMFont, bold: Bool, italic: Bool) -> BMFont {
+        guard bold || italic else { return font }
+        #if targetEnvironment(macCatalyst) || canImport(UIKit)
+        var traits = font.fontDescriptor.symbolicTraits
+        if bold { traits.insert(.traitBold) }
+        if italic { traits.insert(.traitItalic) }
+        return font.fontDescriptor.withSymbolicTraits(traits)
+            .map { UIFont(descriptor: $0, size: font.pointSize) } ?? font
+        #elseif canImport(AppKit)
+        var traits: NSFontTraitMask = []
+        if bold { traits.insert(.boldFontMask) }
+        if italic { traits.insert(.italicFontMask) }
+        return NSFontManager.shared.convert(font, toHaveTrait: traits)
+        #endif
+    }
+
+    /// Draws into the given context, which has its origin at the top left. UIKit and AppKit draw text
+    /// into their current context, so it is made current for as long as this takes.
+    private func drawAttributedString(
+        _ attributedString: NSAttributedString,
+        in rect: CGRect,
+        context: CGContext
+    ) {
+        context.saveGState()
+        defer { context.restoreGState() }
+
+        #if targetEnvironment(macCatalyst) || canImport(UIKit)
+        UIGraphicsPushContext(context)
+        defer { UIGraphicsPopContext() }
+        attributedString.draw(in: rect)
+        #elseif canImport(AppKit)
+        // Unflip around the center of the text, for a context that is not marked as flipped.
+        context.translateBy(x: 0, y: rect.midY)
+        context.scaleBy(x: 1, y: -1)
+        context.translateBy(x: 0, y: -rect.midY)
+
+        let previous = NSGraphicsContext.current
+        defer { NSGraphicsContext.current = previous }
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+        attributedString.draw(in: rect)
+        #endif
     }
 }

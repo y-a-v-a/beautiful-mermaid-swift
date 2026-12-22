@@ -115,8 +115,9 @@ extension DiagramRenderer {
                 let pts = rel.points.map { CGPoint(x: $0.x, y: $0.y) }
                 let mid = self._arcLengthMidpoint(pts)
                 let labelFont = config.edgeLabelFont()
-                let textW = config.estimateTextWidth(rel.label, fontSize: config.fontSizeEdgeLabel, fontWeight: 400) + 8
-                let textH = config.fontSizeEdgeLabel + 6
+                let labelSize = self.labelRenderer.measureText(rel.label, font: labelFont)
+                let textW = labelSize.width + 8
+                let textH = labelSize.height + 4
                 let bgRect = CGRect(x: mid.x - textW / 2, y: mid.y - textH / 2, width: textW, height: textH)
                 let bgPath = BMBezierPath(roundedRect: bgRect, cornerRadius: 2)
                 ctx.setFillColor(self.theme.background.cgColor)

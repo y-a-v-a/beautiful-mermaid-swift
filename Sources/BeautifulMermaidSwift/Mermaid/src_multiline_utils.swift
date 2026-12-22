@@ -7,7 +7,7 @@ open class original_src_multiline_utils {
 
     public static let __elkVersion = ElkSwift.version
 
-    private struct StyledSegment {
+    struct StyledSegment: Equatable {
         var text: String
         var bold: Bool
         var italic: Bool
@@ -153,7 +153,8 @@ open class original_src_multiline_utils {
         return regex.firstMatch(in: line, options: [], range: range) != nil
     }
 
-    private static func parseInlineFormatting(_ line: String) -> [StyledSegment] {
+    /// Splits a line at its `<b>`, `<i>`, `<u>` and `<s>` tags.
+    static func parseInlineFormatting(_ line: String) -> [StyledSegment] {
         guard let regex = try? NSRegularExpression(
             pattern: #"<(\/)?(?:(b|strong)|(i|em)|(u)|(s|del))\s*>"#,
             options: [.caseInsensitive]

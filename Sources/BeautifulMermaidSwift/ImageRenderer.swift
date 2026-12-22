@@ -20,6 +20,10 @@ public final class MermaidImageRenderer {
 
     /// Prepare a diagram for direct CGContext rendering.
     public func prepare(from source: String) throws -> PreparedDiagram? {
+        try _prepare(from: source)
+    }
+
+    func _prepare(from source: String) throws -> PreparedDiagram {
         let graph = try MermaidParser.parse(source)
         let layout = GraphLayout(config: layoutConfig)
         let positioned = try layout.layout(graph)
@@ -48,6 +52,8 @@ public final class MermaidImageRenderer {
     }
 
     /// Render with custom output size (diagram will be aspect-fit scaled).
+    ///
+    /// The size is in points, and `scale` sets the number of pixels per point.
     public func renderImage(from source: String, size: CGSize) throws -> BMImage? {
         guard let prepared = try prepare(from: source) else { return nil }
         return _renderPreparedFitted(prepared, size: size)
@@ -64,12 +70,10 @@ public final class MermaidImageRenderer {
             muted: _hex(theme.effectiveMuted()),
             surface: _hex(theme.effectiveSurface()),
             border: _hex(theme.effectiveBorder()),
-            transparent: false
+            transparent: theme.transparent
         )
 
-        let svg = try renderMermaidSVG(source, options)
-        let resolvedSvg = _resolveSvgCssVariables(svg)
-        return _flattenKnownSvgTokens(resolvedSvg, theme: theme)
+        return StaticSVG.resolve(try renderMermaidSVG(source, options, layoutConfig: layoutConfig))
     }
 
     /// Render via SVG path to an image (legacy behavior).
@@ -116,112 +120,73 @@ public final class MermaidImageRenderer {
     // MARK: - Private
 
     private func _renderPrepared(_ prepared: PreparedDiagram, scale: CGFloat) -> BMImage? {
-        let diagBounds = prepared.bounds
-        guard diagBounds.width > 0, diagBounds.height > 0 else { return nil }
-
-        let size = CGSize(width: diagBounds.width, height: diagBounds.height)
-
-        #if targetEnvironment(macCatalyst) || canImport(UIKit)
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = scale
-
-        let uiRenderer = UIGraphicsImageRenderer(size: size, format: format)
-        return uiRenderer.image { rendererContext in
-            let ctx = rendererContext.cgContext
-            if !theme.transparent {
-                ctx.setFillColor(theme.background.cgColor)
-                ctx.fill(CGRect(origin: .zero, size: size))
-            }
-            ctx.translateBy(x: -diagBounds.minX, y: -diagBounds.minY)
-            prepared.render(ctx, diagBounds)
+        _renderBitmap(size: prepared.bounds.size, scale: scale) { context in
+            context.translateBy(x: -prepared.bounds.minX, y: -prepared.bounds.minY)
+            prepared.render(context, prepared.bounds)
         }
-        #elseif canImport(AppKit)
-        let pixelSize = NSSize(width: diagBounds.width * scale, height: diagBounds.height * scale)
-        let width = Int(pixelSize.width)
-        let height = Int(pixelSize.height)
-        guard width > 0, height > 0,
-              let ctx = CGContext(
-                  data: nil, width: width, height: height,
-                  bitsPerComponent: 8, bytesPerRow: 0,
-                  space: CGColorSpaceCreateDeviceRGB(),
-                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
-              ) else { return nil }
-
-        if !theme.transparent {
-            ctx.setFillColor(theme.background.cgColor)
-            ctx.fill(CGRect(origin: .zero, size: pixelSize))
-        }
-
-        ctx.scaleBy(x: scale, y: scale)
-        ctx.translateBy(x: -diagBounds.minX, y: -diagBounds.minY)
-
-        prepared.render(ctx, diagBounds)
-
-        guard let cgImage = ctx.makeImage() else { return nil }
-        return NSImage(cgImage: cgImage, size: size)
-        #endif
     }
 
     private func _renderPreparedFitted(_ prepared: PreparedDiagram, size: CGSize) -> BMImage? {
-        let diagBounds = prepared.bounds
-        guard diagBounds.width > 0, diagBounds.height > 0 else { return nil }
+        let bounds = prepared.bounds
+        guard bounds.width > 0, bounds.height > 0 else { return nil }
+        let fitScale = min(size.width / bounds.width, size.height / bounds.height)
 
-        let scaleX = size.width / diagBounds.width
-        let scaleY = size.height / diagBounds.height
-        let fitScale = min(scaleX, scaleY)
+        return _renderBitmap(size: size, scale: scale) { context in
+            context.translateBy(
+                x: (size.width - bounds.width * fitScale) / 2,
+                y: (size.height - bounds.height * fitScale) / 2
+            )
+            context.scaleBy(x: fitScale, y: fitScale)
+            context.translateBy(x: -bounds.minX, y: -bounds.minY)
+            prepared.render(context, bounds)
+        }
+    }
+
+    /// Draws into a new image. The context has its origin at the top left on every platform.
+    private func _renderBitmap(
+        size: CGSize,
+        scale: CGFloat,
+        draw: (CGContext) -> Void
+    ) -> BMImage? {
+        let pixelWidth = (size.width * scale).rounded(.up)
+        let pixelHeight = (size.height * scale).rounded(.up)
+        // Also false for NaN and infinity, which cannot be converted to `Int`.
+        guard (1..<CGFloat(Int32.max)).contains(pixelWidth),
+              (1..<CGFloat(Int32.max)).contains(pixelHeight) else { return nil }
+        // Includes the pixels that the size covers only in part.
+        let canvas = CGRect(x: 0, y: 0, width: pixelWidth / scale, height: pixelHeight / scale)
 
         #if targetEnvironment(macCatalyst) || canImport(UIKit)
         let format = UIGraphicsImageRendererFormat()
         format.scale = scale
 
-        let uiRenderer = UIGraphicsImageRenderer(size: size, format: format)
-        return uiRenderer.image { rendererContext in
-            let ctx = rendererContext.cgContext
-            if !theme.transparent {
-                ctx.setFillColor(theme.background.cgColor)
-                ctx.fill(CGRect(origin: .zero, size: size))
-            }
-
-            let scaledWidth = diagBounds.width * fitScale
-            let scaledHeight = diagBounds.height * fitScale
-            let offsetX = (size.width - scaledWidth) / 2
-            let offsetY = (size.height - scaledHeight) / 2
-
-            ctx.translateBy(x: offsetX, y: offsetY)
-            ctx.scaleBy(x: fitScale, y: fitScale)
-            ctx.translateBy(x: -diagBounds.minX, y: -diagBounds.minY)
-            prepared.render(ctx, diagBounds)
+        return UIGraphicsImageRenderer(size: size, format: format).image { rendererContext in
+            let context = rendererContext.cgContext
+            _fillBackground(of: context, in: canvas)
+            draw(context)
         }
         #elseif canImport(AppKit)
-        let width = Int(size.width)
-        let height = Int(size.height)
-        guard width > 0, height > 0,
-              let ctx = CGContext(
-                  data: nil, width: width, height: height,
-                  bitsPerComponent: 8, bytesPerRow: 0,
-                  space: CGColorSpaceCreateDeviceRGB(),
-                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
-              ) else { return nil }
+        guard let context = CGContext(
+            data: nil, width: Int(pixelWidth), height: Int(pixelHeight),
+            bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        ) else { return nil }
 
-        if !theme.transparent {
-            ctx.setFillColor(theme.background.cgColor)
-            ctx.fill(CGRect(origin: .zero, size: size))
-        }
+        // A bitmap context has its origin at the bottom left.
+        context.translateBy(x: 0, y: pixelHeight)
+        context.scaleBy(x: scale, y: -scale)
+        _fillBackground(of: context, in: canvas)
+        draw(context)
 
-        let scaledWidth = diagBounds.width * fitScale
-        let scaledHeight = diagBounds.height * fitScale
-        let offsetX = (size.width - scaledWidth) / 2
-        let offsetY = (size.height - scaledHeight) / 2
-
-        ctx.translateBy(x: offsetX, y: offsetY)
-        ctx.scaleBy(x: fitScale, y: fitScale)
-        ctx.translateBy(x: -diagBounds.minX, y: -diagBounds.minY)
-
-        prepared.render(ctx, diagBounds)
-
-        guard let cgImage = ctx.makeImage() else { return nil }
-        return NSImage(cgImage: cgImage, size: size)
+        return context.makeImage().map { NSImage(cgImage: $0, size: size) }
         #endif
+    }
+
+    private func _fillBackground(of context: CGContext, in rect: CGRect) {
+        guard !theme.transparent else { return }
+        context.setFillColor(theme.background.cgColor)
+        context.fill(rect)
     }
 }
 

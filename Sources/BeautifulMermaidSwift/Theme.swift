@@ -135,22 +135,22 @@ public struct DiagramTheme: @unchecked Sendable, Equatable {
     // MARK: - Per-Element Colors
 
     public func edgeColor(for style: EdgeStyle) -> BMColor {
-        if let hex = style.color { return BMColor(hex: hex) }
+        if let color = style.color.flatMap(BMColor.init(css:)) { return color }
         return effectiveLine()
     }
 
     public func nodeFillColor(for inlineStyles: [String: String]) -> BMColor {
-        if let fillHex = inlineStyles["fill"] { return BMColor(hex: fillHex) }
+        if let color = inlineStyles["fill"].flatMap(BMColor.init(css:)) { return color }
         return effectiveSurface()
     }
 
     public func nodeStrokeColor(for inlineStyles: [String: String]) -> BMColor {
-        if let strokeHex = inlineStyles["stroke"] { return BMColor(hex: strokeHex) }
+        if let color = inlineStyles["stroke"].flatMap(BMColor.init(css:)) { return color }
         return effectiveBorder()
     }
 
     public func nodeTextColor(for inlineStyles: [String: String]) -> BMColor {
-        if let colorHex = inlineStyles["color"] { return BMColor(hex: colorHex) }
+        if let color = inlineStyles["color"].flatMap(BMColor.init(css:)) { return color }
         return foreground
     }
 

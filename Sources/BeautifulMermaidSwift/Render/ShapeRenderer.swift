@@ -37,7 +37,9 @@ public class NodeShapeRenderer {
         }
 
         let fillColor = theme.nodeFillColor(for: inlineStyles)
-        let strokeColor = theme.nodeStrokeColor(for: inlineStyles)
+        let strokeWidth = inlineStyles["stroke-width"].flatMap(_parseCSSLength) ?? config.strokeWidthInnerBox
+        // Core Graphics draws a line of width 0 as a hairline.
+        let strokeColor = strokeWidth > 0 ? theme.nodeStrokeColor(for: inlineStyles) : BMColor.clear
         let path = shapePath(for: shape, in: bounds)
 
         context.setFillColor(fillColor.cgColor)
@@ -45,11 +47,11 @@ public class NodeShapeRenderer {
         context.fillPath()
 
         context.setStrokeColor(strokeColor.cgColor)
-        context.setLineWidth(config.strokeWidthInnerBox)
+        context.setLineWidth(strokeWidth)
         context.addPath(path)
         context.strokePath()
 
-        drawShapeDetails(shape, in: bounds, context: context, theme: theme, inlineStyles: inlineStyles)
+        drawShapeDetails(shape, in: bounds, context: context, fillColor: fillColor, strokeColor: strokeColor)
 
         context.restoreGState()
     }
@@ -193,14 +195,13 @@ public class NodeShapeRenderer {
 
     // MARK: - Shape Details
 
-    private func drawShapeDetails(_ shape: String, in bounds: CGRect, context: CGContext, theme: DiagramTheme, inlineStyles: [String: String]) {
+    private func drawShapeDetails(_ shape: String, in bounds: CGRect, context: CGContext, fillColor: BMColor, strokeColor: BMColor) {
         let config = config
 
         switch shape {
         case "subroutine":
             let inset = config.subroutineInset
-            context.setStrokeColor(theme.nodeStrokeColor(for: inlineStyles).cgColor)
-            context.setLineWidth(config.strokeWidthInnerBox)
+            context.setStrokeColor(strokeColor.cgColor)
             context.move(to: CGPoint(x: bounds.minX + inset, y: bounds.minY))
             context.addLine(to: CGPoint(x: bounds.minX + inset, y: bounds.maxY))
             context.strokePath()
@@ -210,8 +211,7 @@ public class NodeShapeRenderer {
 
         case "doublecircle":
             let innerBounds = bounds.insetBy(dx: config.doubleCircleGap, dy: config.doubleCircleGap)
-            context.setStrokeColor(theme.nodeStrokeColor(for: inlineStyles).cgColor)
-            context.setLineWidth(config.strokeWidthInnerBox)
+            context.setStrokeColor(strokeColor.cgColor)
             context.addPath(CGPath(ellipseIn: innerBounds, transform: nil))
             context.strokePath()
 
@@ -221,11 +221,7 @@ public class NodeShapeRenderer {
             let bodyTop = bounds.minY + ry
             let bodyBottom = bounds.maxY - ry
 
-            let strokeColor = theme.nodeStrokeColor(for: inlineStyles)
-            let fillColor = theme.nodeFillColor(for: inlineStyles)
-
             context.setStrokeColor(strokeColor.cgColor)
-            context.setLineWidth(config.strokeWidthInnerBox)
             context.move(to: CGPoint(x: bounds.minX, y: bodyTop))
             context.addLine(to: CGPoint(x: bounds.minX, y: bodyBottom))
             context.strokePath()
