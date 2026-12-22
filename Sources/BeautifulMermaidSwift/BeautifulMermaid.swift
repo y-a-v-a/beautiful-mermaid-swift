@@ -69,7 +69,7 @@ public struct MermaidRenderer {
         // Callers must flip the context before calling this method:
         //   context.translateBy(x: 0, y: bounds.height)
         //   context.scaleBy(x: 1, y: -1)
-        // MermaidImageRenderer._renderPrepared() does this automatically.
+        // MermaidImageRenderer does this automatically.
         let graph = try MermaidParser.parse(source)
         let layout = GraphLayout()
         let positioned = try layout.layout(graph)
@@ -151,10 +151,9 @@ extension MermaidRenderer {
         source: String,
         theme: DiagramTheme = .default
     ) async throws -> PreparedDiagram {
-        let renderer = MermaidImageRenderer(theme: theme)
-        return try await Task.detached {
-            try renderer.prepare(from: source)
-        }.value!
+        try await Task.detached {
+            try MermaidImageRenderer(theme: theme)._prepare(from: source)
+        }.value
     }
 }
 

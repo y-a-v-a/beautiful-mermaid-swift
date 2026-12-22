@@ -8,7 +8,7 @@ import UIKit
 #endif
 
 /// Exports example images and ASCII art for README documentation
-/// Run with: swift test --filter ExampleImageExporter
+/// Run with: EXAMPLE_OUTPUT_DIR=assets/examples swift test --filter ExampleImageExporter
 final class ExampleImageExporter: XCTestCase {
 
     struct ExampleDiagram {
@@ -156,15 +156,8 @@ final class ExampleImageExporter: XCTestCase {
     ]
 
     func testExportExampleImages() throws {
-        let outputDir: String
-        if let envDir = ProcessInfo.processInfo.environment["EXAMPLE_OUTPUT_DIR"] {
-            outputDir = envDir
-        } else {
-            let testFile = #file
-            let testsDir = (testFile as NSString).deletingLastPathComponent
-            let projectRoot = ((testsDir as NSString).deletingLastPathComponent as NSString).deletingLastPathComponent
-            outputDir = (projectRoot as NSString).appendingPathComponent("assets/examples")
-        }
+        let outputDir = ProcessInfo.processInfo.environment["EXAMPLE_OUTPUT_DIR"]
+            ?? ExporterPaths.temporaryDirectory("examples")
 
         let fileManager = FileManager.default
         try fileManager.createDirectory(atPath: outputDir, withIntermediateDirectories: true)
@@ -185,16 +178,7 @@ final class ExampleImageExporter: XCTestCase {
                 let outputPath = (outputDir as NSString).appendingPathComponent(filename)
 
                 #if os(macOS)
-                // Flip the image vertically (CGContext renders bottom-up)
-                let flipped = NSImage(size: image.size)
-                flipped.lockFocus()
-                let ctx = NSGraphicsContext.current!.cgContext
-                ctx.translateBy(x: 0, y: image.size.height)
-                ctx.scaleBy(x: 1, y: -1)
-                image.draw(in: NSRect(origin: .zero, size: image.size))
-                flipped.unlockFocus()
-
-                guard let tiffData = flipped.tiffRepresentation,
+                guard let tiffData = image.tiffRepresentation,
                       let bitmap = NSBitmapImageRep(data: tiffData),
                       let pngData = bitmap.representation(using: .png, properties: [:]) else {
                     XCTFail("Failed to convert \(example.name) to PNG")

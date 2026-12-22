@@ -25,13 +25,13 @@ final class VisualComparisonExporterTests: XCTestCase {
 
     func testExportAllDiagramsToPNG() throws {
         let env = ProcessInfo.processInfo.environment
-        let inputDir = env["VERIFICATION_INPUT_DIR"] ?? defaultVerificationPath(component: "shared")
+        let inputDir = env["VERIFICATION_INPUT_DIR"] ?? ExporterPaths.samplesDirectory
         let outputDir: String
         if let envOutput = env["VERIFICATION_OUTPUT_DIR"] {
             let parent = (envOutput as NSString).deletingLastPathComponent
             outputDir = (parent as NSString).appendingPathComponent("png")
         } else {
-            outputDir = defaultVerificationPath(component: "output/png")
+            outputDir = ExporterPaths.temporaryDirectory("png")
         }
 
         let diagramsPath = (inputDir as NSString).appendingPathComponent("test-diagrams.json")
@@ -52,7 +52,7 @@ final class VisualComparisonExporterTests: XCTestCase {
             } catch {
                 let fallback = try renderFallbackPngData(size: CGSize(width: 640, height: 240), title: "\(diagram.id) export error")
                 try? fallback.write(to: URL(fileURLWithPath: outPath))
-                fputs("Visual export failed (\(diagram.id)): \(error)\n", stderr)
+                XCTFail("Visual export failed (\(diagram.id)): \(error)")
             }
         }
     }
@@ -62,6 +62,10 @@ final class VisualComparisonExporterTests: XCTestCase {
         let context = try makeBitmapContext(size: size)
         context.setFillColor(CGColor(gray: 1.0, alpha: 1.0))
         context.fill(CGRect(origin: .zero, size: size))
+
+        // Flip to top-left origin (CGContext default is bottom-left)
+        context.translateBy(x: 0, y: size.height)
+        context.scaleBy(x: 1, y: -1)
 
         try MermaidRenderer.render(
             source: source,
@@ -117,11 +121,5 @@ final class VisualComparisonExporterTests: XCTestCase {
             throw NSError(domain: "VisualExporter", code: 4)
         }
         return data as Data
-    }
-
-    private func defaultVerificationPath(component: String) -> String {
-        let cwd = FileManager.default.currentDirectoryPath
-        let root = (cwd as NSString).deletingLastPathComponent
-        return (root as NSString).appendingPathComponent("verification/\(component)")
     }
 }

@@ -19,7 +19,7 @@ public class MermaidView: UIView {
         get { mermaidLayer.theme }
         set {
             mermaidLayer.theme = newValue
-            backgroundColor = newValue.background
+            applyBackground()
         }
     }
 
@@ -43,8 +43,13 @@ public class MermaidView: UIView {
         commonInit()
     }
 
+    private func applyBackground() {
+        backgroundColor = theme.transparent ? .clear : theme.background
+        isOpaque = !theme.transparent
+    }
+
     private func commonInit() {
-        backgroundColor = mermaidLayer.theme.background
+        applyBackground()
         contentMode = .redraw
         mermaidLayer.onPrepareComplete = { [weak self] in
             self?.invalidateIntrinsicContentSize()
@@ -119,7 +124,7 @@ public class MermaidView: NSView {
         get { mermaidLayer.theme }
         set {
             mermaidLayer.theme = newValue
-            layer?.backgroundColor = newValue.background.cgColor
+            applyBackground()
         }
     }
 
@@ -143,9 +148,13 @@ public class MermaidView: NSView {
         commonInit()
     }
 
+    private func applyBackground() {
+        layer?.backgroundColor = theme.transparent ? nil : theme.background.cgColor
+    }
+
     private func commonInit() {
         wantsLayer = true
-        layer?.backgroundColor = mermaidLayer.theme.background.cgColor
+        applyBackground()
         mermaidLayer.onPrepareComplete = { [weak self] in
             self?.invalidateIntrinsicContentSize()
             self?.needsDisplay = true

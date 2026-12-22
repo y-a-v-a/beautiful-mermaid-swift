@@ -1,12 +1,13 @@
 import Foundation
 import CoreGraphics
 
-/// Parse a CSS length value like "2px", "1.5", "3pt" into a CGFloat.
+/// Parse a CSS length value like "2px", "1.5", "3pt" into a CGFloat. Returns `nil` when it is not a length.
 func _parseCSSLength(_ value: String) -> CGFloat? {
     let stripped = value.trimmingCharacters(in: .whitespacesAndNewlines)
         .replacingOccurrences(of: "px", with: "")
         .replacingOccurrences(of: "pt", with: "")
-    return Double(stripped).map { CGFloat($0) }
+    guard let value = Double(stripped), value.isFinite, value >= 0 else { return nil }
+    return CGFloat(value)
 }
 
 extension DiagramRenderer {
@@ -129,20 +130,6 @@ extension DiagramRenderer {
         }
     }
 
-    private func _drawSubgraphLabels(_ groups: [_PositionedGroupPayload], in context: CGContext) {
-        let headerFont = self.config.groupHeaderFont()
-        for group in groups {
-            if group.label.contains("\n") {
-                let rect = CGRect(x: group.x + 8, y: group.y, width: group.width - 16, height: group.headerHeight)
-                labelRenderer.drawMultilineText(group.label, in: rect, context: context, color: theme.effectiveTextSecondary(), font: headerFont, alignment: .center)
-            } else {
-                let labelPoint = CGPoint(x: group.x + 8, y: group.y + group.headerHeight / 2)
-                labelRenderer.drawText(group.label, at: labelPoint, context: context, color: theme.effectiveTextSecondary(), font: headerFont, alignment: .left)
-            }
-            _drawSubgraphLabels(group.children, in: context)
-        }
-    }
-
     private func _drawSubgraphLabelsInFlipped(_ groups: [_PositionedGroupPayload], in context: CGContext, contentHeight ch: CGFloat) {
         let headerFont = self.config.groupHeaderFont()
         for group in groups {
@@ -163,8 +150,7 @@ extension DiagramRenderer {
     func _drawEdgeLabelInFlipped(_ label: String, at position: CGPoint, in context: CGContext, contentHeight ch: CGFloat) {
         let config = self.config
         let edgeFont = config.edgeLabelFont()
-        let attributes: [NSAttributedString.Key: Any] = [.font: edgeFont]
-        let size = (label as NSString).size(withAttributes: attributes)
+        let size = labelRenderer.measureText(label, font: edgeFont)
 
         let padding = config.edgeLabelPadding
         let pillRect = CGRect(
@@ -189,40 +175,6 @@ extension DiagramRenderer {
             at: position,
             context: context,
             contentHeight: ch,
-            color: theme.effectiveTextSecondary(),
-            font: edgeFont,
-            alignment: .center
-        )
-    }
-
-    func _drawEdgeLabel(_ label: String, at position: CGPoint, in context: CGContext) {
-        let config = self.config
-        let edgeFont = config.edgeLabelFont()
-        let attributes: [NSAttributedString.Key: Any] = [.font: edgeFont]
-        let size = (label as NSString).size(withAttributes: attributes)
-
-        let padding = config.edgeLabelPadding
-        let pillRect = CGRect(
-            x: position.x - size.width / 2 - padding,
-            y: position.y - size.height / 2 - padding / 2,
-            width: size.width + padding * 2,
-            height: size.height + padding
-        )
-
-        let pillPath = BMBezierPath(roundedRect: pillRect, cornerRadius: config.edgeLabelCornerRadius)
-        context.setFillColor(theme.background.cgColor)
-        context.addPath(pillPath.bm_cgPath)
-        context.fillPath()
-
-        context.setStrokeColor(theme.effectiveInnerStroke().cgColor)
-        context.setLineWidth(config.edgeLabelBorderWidth)
-        context.addPath(pillPath.bm_cgPath)
-        context.strokePath()
-
-        labelRenderer.drawText(
-            label,
-            at: position,
-            context: context,
             color: theme.effectiveTextSecondary(),
             font: edgeFont,
             alignment: .center

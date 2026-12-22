@@ -58,7 +58,7 @@ final class VisualReportGenerator: XCTestCase {
                 results.append((diagram, base64, true, nil))
             } catch {
                 results.append((diagram, nil, false, error.localizedDescription))
-                fputs("FAIL [\(diagram.id)]: \(error)\n", stderr)
+                XCTFail("\(diagram.id): \(error)")
             }
         }
 

@@ -95,7 +95,7 @@ extension DiagramRenderer {
 
             // 3. Activation bars
             for act in activations {
-                let actRect = CGRect(x: act.x - act.width / 2, y: act.topY, width: act.width, height: act.bottomY - act.topY)
+                let actRect = CGRect(x: act.x, y: act.topY, width: act.width, height: act.bottomY - act.topY)
                 ctx.setFillColor(self.theme.effectiveSurface().cgColor)
                 ctx.fill(actRect)
                 ctx.setStrokeColor(self.theme.effectiveBorder().cgColor)
@@ -116,7 +116,7 @@ extension DiagramRenderer {
                 }
 
                 if msg.isSelf {
-                    let loopW: CGFloat = 28, loopH: CGFloat = 20
+                    let loopW: CGFloat = 30, loopH: CGFloat = 20
                     let pts = [
                         CGPoint(x: msg.x1, y: msg.y),
                         CGPoint(x: msg.x1 + loopW, y: msg.y),
@@ -132,7 +132,7 @@ extension DiagramRenderer {
                     self._drawSequenceArrowHead(at: lastPt, from: pts[pts.count - 2], style: msg.arrowHead, in: ctx)
                     self._drawTextInFlipped(
                         msg.label,
-                        at: CGPoint(x: msg.x1 + loopW + 4, y: msg.y + loopH / 2),
+                        at: CGPoint(x: msg.x1 + loopW + 8, y: msg.y + loopH / 2),
                         context: ctx, contentHeight: ch,
                         color: self.theme.effectiveMuted(),
                         font: config.edgeLabelFont(),
@@ -145,9 +145,12 @@ extension DiagramRenderer {
                     ctx.restoreGState()
 
                     self._drawSequenceArrowHead(at: CGPoint(x: msg.x2, y: msg.y), from: CGPoint(x: msg.x1, y: msg.y), style: msg.arrowHead, in: ctx)
+                    // A label of several lines grows upward, away from the arrow below it.
+                    let extraLines = CGFloat(msg.label.components(separatedBy: "\n").count - 1)
+                    let extraHeight = extraLines * config.fontSizeEdgeLabel * LabelRenderer.lineHeightRatio
                     self._drawTextInFlipped(
                         msg.label,
-                        at: CGPoint(x: (msg.x1 + msg.x2) / 2, y: msg.y - 8),
+                        at: CGPoint(x: (msg.x1 + msg.x2) / 2, y: msg.y - 8 - extraHeight / 2),
                         context: ctx, contentHeight: ch,
                         color: self.theme.effectiveMuted(),
                         font: config.edgeLabelFont(),

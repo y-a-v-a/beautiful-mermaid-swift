@@ -186,15 +186,6 @@ extension DiagramRenderer {
         context.restoreGState()
     }
 
-    private func _classMemberText(_ member: ClassMember) -> String {
-        var text = ""
-        if !member.visibility.isEmpty { text += member.visibility + " " }
-        text += member.name
-        if let params = member.params, !params.isEmpty { text += "(\(params))" }
-        if let type = member.type, !type.isEmpty { text += ": \(type)" }
-        return text
-    }
-
     /// Draw a class member with syntax highlighting (visibility/name/type in separate colors)
     /// and italic for abstract, underline for static.
     private func _drawClassMemberHighlighted(

@@ -72,48 +72,6 @@ private enum _IndexDefaults {
     static let fg = "#27272A"
 }
 
-private enum _DiagramRoutingType {
-    case flowchart
-    case sequence
-    case `class`
-    case er
-    case xychart
-}
-
-private func _decodeXML(_ text: String) -> String {
-    // Aligns with TS decodeXML intent for markdown-escaped Mermaid source.
-    text
-        .replacingOccurrences(of: "&lt;", with: "<")
-        .replacingOccurrences(of: "&gt;", with: ">")
-        .replacingOccurrences(of: "&quot;", with: "\"")
-        .replacingOccurrences(of: "&apos;", with: "'")
-        .replacingOccurrences(of: "&amp;", with: "&")
-}
-
-private func detectDiagramType(_ text: String) -> _DiagramRoutingType {
-    let firstLine = text
-        .trimmingCharacters(in: .whitespacesAndNewlines)
-        .components(separatedBy: CharacterSet(charactersIn: "\n;"))
-        .first?
-        .trimmingCharacters(in: .whitespacesAndNewlines)
-        .lowercased() ?? ""
-
-    if firstLine.range(of: "^sequencediagram\\s*$", options: .regularExpression) != nil {
-        return .sequence
-    }
-    if firstLine.range(of: "^classdiagram\\s*$", options: .regularExpression) != nil {
-        return .class
-    }
-    if firstLine.range(of: "^erdiagram\\s*$", options: .regularExpression) != nil {
-        return .er
-    }
-    if firstLine.hasPrefix("xychart") {
-        return .xychart
-    }
-
-    return .flowchart
-}
-
 private func buildColors(_ options: RenderOptions) -> DiagramColors {
     DiagramColors(
         bg: options.bg ?? _IndexDefaults.bg,
@@ -130,25 +88,28 @@ public func renderMermaidSVG(
     _ text: String,
     _ options: RenderOptions = RenderOptions()
 ) throws -> String {
+    try renderMermaidSVG(text, options, layoutConfig: LayoutConfig())
+}
+
+func renderMermaidSVG(
+    _ text: String,
+    _ options: RenderOptions,
+    layoutConfig: LayoutConfig
+) throws -> String {
     _ = ElkSwift.version
 
-    let decodedText = _decodeXML(text)
+    let source = MermaidSource.decodeEntities(text)
+    let lines = MermaidSource.statements(in: source)
     let colors = buildColors(options)
     let font = options.font ?? "Inter"
     let transparent = options.transparent ?? false
-    let diagramType = detectDiagramType(decodedText)
 
-    let lines = decodedText
-        .components(separatedBy: CharacterSet(charactersIn: "\n;"))
-        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-        .filter { !$0.isEmpty && !$0.hasPrefix("%%") }
-
-    switch diagramType {
+    switch MermaidSource.kind(of: lines) {
     case .sequence:
         let diagram = try parseSequenceDiagram(lines)
         let positioned = try layoutSequenceDiagram(diagram, options)
         return try renderSequenceSvg(positioned, colors, font, transparent)
-    case .class:
+    case .classDiagram:
         let diagram = try parseClassDiagram(lines)
         let positioned = try layoutClassDiagramSync(diagram, options: options)
         return try renderClassSvg(positioned, colors, font, transparent)
@@ -156,13 +117,13 @@ public func renderMermaidSVG(
         let diagram = try parseErDiagram(lines)
         let positioned = try layoutErDiagramSync(diagram, options: options)
         return try renderErSvg(positioned, colors, font, transparent)
-    case .xychart:
-        let chart = parseXYChart(lines)
+    case .xyChart:
+        let chart = try parseXYChart(lines)
         let positioned = layoutXYChart(chart, options)
         return renderXYChartSvg(positioned, colors, font, transparent, interactive: options.interactive ?? false)
-    case .flowchart:
-        let graph = try parseMermaid(decodedText)
-        let positioned = try layoutGraphSync(graph, options)
+    case .flowchart, .state:
+        let graph = try parseMermaid(source)
+        let positioned = try layoutGraphSync(graph, config: layoutConfig)
         return try renderSvg(positioned, colors, font, transparent)
     }
 }

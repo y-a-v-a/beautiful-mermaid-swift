@@ -1,7 +1,18 @@
 // Ported from original/src/xychart/parser.ts
 import Foundation
 
-public func parseXYChart(_ lines: [String]) -> XYChart {
+public enum XYChartParserError: Error, LocalizedError, Equatable {
+    case invalidNumber(String, line: String)
+
+    public var errorDescription: String? {
+        switch self {
+        case let .invalidNumber(value, line):
+            return "'\(value)' is not a number in '\(line)'."
+        }
+    }
+}
+
+public func parseXYChart(_ lines: [String]) throws -> XYChart {
     var xAxis = XYAxis()
     var yAxis = XYAxis()
     var series: [XYChartSeries] = []
@@ -17,62 +28,42 @@ public func parseXYChart(_ lines: [String]) -> XYChart {
             continue
         }
 
-        // Title
-        if let match = line.range(of: #"^title\s+"([^"]+)""#, options: .regularExpression) {
-            let titleStr = String(line[match])
-            if let qStart = titleStr.firstIndex(of: "\""), let qEnd = titleStr.lastIndex(of: "\""), qStart != qEnd {
-                title = String(titleStr[titleStr.index(after: qStart)..<qEnd])
+        if let match = _groups(#"^title\s+(?:"([^"]+)"|(.+))$"#, line) {
+            title = match[0] ?? match[1]
+            continue
+        }
+
+        if let axis = _groups(#"^([xy])-axis\b\s*(.*)$"#, line), let name = axis[0] {
+            let (label, rest) = _splitTitle(axis[1] ?? "")
+            let categories = _listItems(rest)
+            let range = _axisRange(rest)
+            if name == "x" {
+                if let label { xAxis.title = label }
+                if let categories, !categories.isEmpty {
+                    xAxis.categories = categories
+                } else if let range {
+                    xAxis.range = range
+                }
+            } else {
+                if let label { yAxis.title = label }
+                if let range {
+                    // The scale and its ticks run from low to high.
+                    yAxis.range = (min: min(range.min, range.max), max: max(range.min, range.max))
+                }
             }
             continue
         }
 
-        // x-axis with categories: x-axis "Title" [a, b, c] or x-axis [a, b, c]
-        if let match = try? _matchXAxisCategories(line) {
-            if let t = match.title { xAxis.title = t }
-            xAxis.categories = match.categories
-            continue
-        }
-
-        // x-axis with range: x-axis "Title" min --> max or x-axis min --> max
-        if let match = try? _matchAxisRange(line, prefix: "x-axis") {
-            if let t = match.title { xAxis.title = t }
-            xAxis.range = (min: match.min, max: match.max)
-            continue
-        }
-
-        // y-axis with range
-        if let match = try? _matchAxisRange(line, prefix: "y-axis") {
-            if let t = match.title { yAxis.title = t }
-            yAxis.range = (min: match.min, max: match.max)
-            continue
-        }
-
-        // y-axis with just title
-        if let match = line.range(of: #"^y-axis\s+"([^"]+)"\s*$"#, options: .regularExpression) {
-            let sub = String(line[match])
-            if let qStart = sub.firstIndex(of: "\""), let qEnd = sub.lastIndex(of: "\""), qStart != qEnd {
-                yAxis.title = String(sub[sub.index(after: qStart)..<qEnd])
+        if let entry = _groups(#"^(bar|line)\b\s*(.*)$"#, line), let kind = entry[0].flatMap(XYSeriesType.init(rawValue:)) {
+            guard let items = _listItems(_splitTitle(entry[1] ?? "").rest) else { continue }
+            let data = try items.map { item -> Double in
+                // Dropping a bad value would shift the rest onto the wrong categories.
+                guard let value = _finiteDouble(item) else {
+                    throw XYChartParserError.invalidNumber(item, line: line)
+                }
+                return value
             }
-            continue
-        }
-
-        // bar [...]
-        if let match = line.range(of: #"^bar\s+\[([^\]]+)\]"#, options: .regularExpression) {
-            let sub = String(line[match])
-            if let bracketStart = sub.firstIndex(of: "["), let bracketEnd = sub.firstIndex(of: "]") {
-                let nums = _parseNumericArray(String(sub[sub.index(after: bracketStart)..<bracketEnd]))
-                series.append(XYChartSeries(type: .bar, data: nums))
-            }
-            continue
-        }
-
-        // line [...]
-        if let match = line.range(of: #"^line\s+\[([^\]]+)\]"#, options: .regularExpression) {
-            let sub = String(line[match])
-            if let bracketStart = sub.firstIndex(of: "["), let bracketEnd = sub.firstIndex(of: "]") {
-                let nums = _parseNumericArray(String(sub[sub.index(after: bracketStart)..<bracketEnd]))
-                series.append(XYChartSeries(type: .line, data: nums))
-            }
+            series.append(XYChartSeries(type: kind, data: data))
             continue
         }
     }
@@ -99,57 +90,69 @@ public func parseXYChart(_ lines: [String]) -> XYChart {
 
 // MARK: - Private helpers
 
-private func _parseNumericArray(_ str: String) -> [Double] {
-    str.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
-}
-
-private struct _XAxisCatResult {
-    var title: String?
-    var categories: [String]
-}
-
-private func _matchXAxisCategories(_ line: String) throws -> _XAxisCatResult? {
-    // x-axis "Title" [a, b, c] or x-axis [a, b, c]
-    guard line.hasPrefix("x-axis") else { return nil }
-    guard let bracketStart = line.firstIndex(of: "["), let bracketEnd = line.firstIndex(of: "]") else { return nil }
-
-    let beforeBracket = String(line[line.index(line.startIndex, offsetBy: 6)..<bracketStart]).trimmingCharacters(in: .whitespaces)
-    var title: String?
-    if let qStart = beforeBracket.firstIndex(of: "\""), let qEnd = beforeBracket.lastIndex(of: "\""), qStart != qEnd {
-        title = String(beforeBracket[beforeBracket.index(after: qStart)..<qEnd])
+/// Capture groups of the first match, without the whole match. Unmatched groups are nil.
+private func _groups(_ pattern: String, _ text: String) -> [String?]? {
+    guard let regex = try? NSRegularExpression(pattern: pattern),
+          let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text))
+    else {
+        return nil
     }
-
-    let catStr = String(line[line.index(after: bracketStart)..<bracketEnd])
-    let categories = catStr.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
-
-    return _XAxisCatResult(title: title, categories: categories)
-}
-
-private struct _AxisRangeResult {
-    var title: String?
-    var min: Double
-    var max: Double
-}
-
-private func _matchAxisRange(_ line: String, prefix: String) throws -> _AxisRangeResult? {
-    guard line.hasPrefix(prefix) else { return nil }
-    guard line.contains("-->") else { return nil }
-
-    let afterPrefix = String(line.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
-
-    var title: String?
-    var numPart = afterPrefix
-
-    if let qStart = afterPrefix.firstIndex(of: "\""), let qEnd = afterPrefix.lastIndex(of: "\""), qStart != qEnd {
-        title = String(afterPrefix[afterPrefix.index(after: qStart)..<qEnd])
-        numPart = String(afterPrefix[afterPrefix.index(after: qEnd)...]).trimmingCharacters(in: .whitespaces)
+    return (1..<match.numberOfRanges).map { index in
+        Range(match.range(at: index), in: text).map { String(text[$0]) }
     }
+}
 
-    let parts = numPart.components(separatedBy: "-->")
+/// Splits `"Title" rest` or `Title rest`, where rest is a `[list]`, a `min --> max` range or empty.
+private func _splitTitle(_ text: String) -> (title: String?, rest: String) {
+    if let quoted = _groups(#"^"([^"]*)"\s*(.*)$"#, text) {
+        return (quoted[0], quoted[1] ?? "")
+    }
+    if let bare = _groups(#"^([^\s\["+\-.\d][^\["]*?)\s*(\[.*|[+-]?[\d.]\S*\s*-->.*)?$"#, text) {
+        return (bare[0], bare[1] ?? "")
+    }
+    return (nil, text)
+}
+
+/// Items of a `[a, "b, c", d]` list, or nil when the text is not a list.
+private func _listItems(_ text: String) -> [String]? {
+    guard text.hasPrefix("[") else { return nil }
+
+    var items: [String] = []
+    var current = ""
+    var isQuoted = false
+    scan: for character in text.dropFirst() {
+        switch character {
+        case "\"":
+            isQuoted.toggle()
+        case "," where !isQuoted:
+            items.append(current)
+            current = ""
+        case "]" where !isQuoted:
+            break scan
+        default:
+            current.append(character)
+        }
+    }
+    items.append(current)
+
+    var trimmed = items.map { $0.trimmingCharacters(in: .whitespaces) }
+    // Allows `[]` and a trailing comma.
+    if trimmed.last == "" { trimmed.removeLast() }
+    return trimmed
+}
+
+private func _axisRange(_ text: String) -> (min: Double, max: Double)? {
+    let parts = text.components(separatedBy: "-->")
     guard parts.count == 2,
-          let minVal = Double(parts[0].trimmingCharacters(in: .whitespaces)),
-          let maxVal = Double(parts[1].trimmingCharacters(in: .whitespaces))
-    else { return nil }
+          let first = _finiteDouble(parts[0].trimmingCharacters(in: .whitespaces)),
+          let last = _finiteDouble(parts[1].trimmingCharacters(in: .whitespaces))
+    else {
+        return nil
+    }
+    return (min: first, max: last)
+}
 
-    return _AxisRangeResult(title: title, min: minVal, max: maxVal)
+/// `Double` also reads "nan", "inf" and overflowing literals, none of which can be plotted.
+private func _finiteDouble(_ text: String) -> Double? {
+    Double(text).flatMap { $0.isFinite ? $0 : nil }
 }

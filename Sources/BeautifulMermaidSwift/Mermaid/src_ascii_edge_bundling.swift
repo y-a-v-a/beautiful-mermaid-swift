@@ -97,7 +97,7 @@ public func analyzeEdgeBundles(_ graph: inout AsciiGraph) -> [EdgeBundle] {
         edgesByTarget[nodeBundleKey(edge.to), default: []].append(idx)
     }
 
-    for (_, indices) in edgesByTarget {
+    for indices in edgesByTarget.values.sorted(by: { $0[0] < $1[0] }) {
         if indices.count < 2 || !canBundle(indices, graph) {
             continue
         }
@@ -135,7 +135,7 @@ public func analyzeEdgeBundles(_ graph: inout AsciiGraph) -> [EdgeBundle] {
         edgesBySource[nodeBundleKey(edge.from), default: []].append(idx)
     }
 
-    for (_, indices) in edgesBySource {
+    for indices in edgesBySource.values.sorted(by: { $0[0] < $1[0] }) {
         if indices.count < 2 || !canBundle(indices, graph) {
             continue
         }

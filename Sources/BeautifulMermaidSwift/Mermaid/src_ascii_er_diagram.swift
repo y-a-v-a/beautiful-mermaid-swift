@@ -199,9 +199,7 @@ public func renderErAscii(
     _ colorMode: ColorMode? = nil,
     _ theme: AsciiTheme? = nil
 ) throws -> String {
-    let lines = splitAsciiErLines(text)
-        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-        .filter { !$0.isEmpty && !$0.hasPrefix("%%") }
+    let lines = MermaidSource.statements(in: text)
     let parsed = try parseErDiagram(lines)
 
     if parsed.entities.isEmpty {

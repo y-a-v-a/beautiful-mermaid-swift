@@ -361,6 +361,7 @@ open class original_src_ascii_index {
         _ text: String,
         options: AsciiRenderOptions = AsciiRenderOptions()
     ) throws -> String {
+        let text = MermaidSource.decodeEntities(text)
         var config = AsciiConfig(
             useAscii: options.useAscii ?? false,
             paddingX: options.paddingX ?? 5,
@@ -399,7 +400,7 @@ open class original_src_ascii_index {
                 boxBorderPadding: config.boxBorderPadding,
                 graphDirection: config.graphDirection
             )
-            return renderXYChartAscii(text, mappedConfig, mappedColorMode, mappedTheme)
+            return try renderXYChartAscii(text, mappedConfig, mappedColorMode, mappedTheme)
 
         case .flowchart:
             let parsed = try parseMermaid(text)
@@ -440,53 +441,20 @@ open class original_src_ascii_index {
     // MARK: - Internal detection
 
     private static func detectDiagramTypeInternal(_ text: String) -> DetectedDiagramType {
-        let firstLine = text
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
-            .first
-            .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
-            ?? ""
-
-        if firstLine.range(of: #"^sequencediagram\s*$"#, options: .regularExpression) != nil {
-            return .sequence
+        switch MermaidSource.kind(of: MermaidSource.statements(in: text)) {
+        case .sequence: return .sequence
+        case .classDiagram: return .class
+        case .er: return .er
+        case .xyChart: return .xychart
+        case .flowchart, .state: return .flowchart
         }
-        if firstLine.range(of: #"^classdiagram\s*$"#, options: .regularExpression) != nil {
-            return .class
-        }
-        if firstLine.range(of: #"^erdiagram\s*$"#, options: .regularExpression) != nil {
-            return .er
-        }
-        if firstLine.hasPrefix("xychart") {
-            return .xychart
-        }
-
-        return .flowchart
     }
 
     // MARK: - Downstream call sites (explicit placeholders)
 
     private static func parseMermaid(_ text: String) throws -> ParsedMermaid {
         let parsed = try _bmParseMermaid(text)
-        let lines = text
-            .split(separator: "\n", omittingEmptySubsequences: false)
-            .map(String.init)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty && !$0.hasPrefix("%%") }
-        let header = (lines.first ?? "").uppercased()
-
-        let direction: String
-        if header.contains(" LR") || header.hasSuffix("LR") {
-            direction = "LR"
-        } else if header.contains(" RL") || header.hasSuffix("RL") {
-            direction = "RL"
-        } else if header.contains(" BT") || header.hasSuffix("BT") {
-            direction = "BT"
-        } else if header.contains(" TB") || header.hasSuffix("TB") {
-            direction = "TB"
-        } else {
-            direction = "TD"
-        }
-
+        let direction = (parsed.payload as? original_src_types.MermaidGraph)?.direction.rawValue ?? "TD"
         return ParsedMermaid(direction: direction, graph: parsed)
     }
 

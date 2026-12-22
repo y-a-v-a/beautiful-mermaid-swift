@@ -148,11 +148,7 @@ public func renderClassAscii(
     _ colorMode: ColorMode? = nil,
     _ theme: AsciiTheme? = nil
 ) throws -> String {
-    let lines = text
-        .split(separator: "\n", omittingEmptySubsequences: false)
-        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-        .filter { !$0.isEmpty && !$0.hasPrefix("%%") }
-
+    let lines = MermaidSource.statements(in: text)
     let diagram = try parseClassDiagram(lines)
     let asciiDiagram = AsciiClassDiagram(
         classes: diagram.classes.map(_toAsciiClassNode),
@@ -240,8 +236,10 @@ public func renderClassAsciiDiagram(
     }
 
     var classById: [String: AsciiClassNode] = [:]
-    for cls in diagram.classes {
+    var classOrder: [String: Int] = [:]
+    for (index, cls) in diagram.classes.enumerated() {
         classById[cls.id] = cls
+        classOrder[cls.id] = index
     }
 
     var parents: [String: Set<String>] = [:]
@@ -275,7 +273,8 @@ public func renderClassAsciiDiagram(
         qi += 1
         guard let childSet = children[id] else { continue }
 
-        for childId in childSet {
+        // In a cycle the visiting order decides the levels, so it has to be the same every time.
+        for childId in childSet.sorted(by: { (classOrder[$0] ?? 0) < (classOrder[$1] ?? 0) }) {
             let newLevel = (level[id] ?? 0) + 1
             if newLevel > levelCap {
                 continue

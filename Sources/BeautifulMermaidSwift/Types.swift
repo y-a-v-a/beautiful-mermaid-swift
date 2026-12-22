@@ -240,6 +240,7 @@ public struct PositionedGraph: Sendable {
     }
 }
 
+/// Spacing for flowcharts and state diagrams. The other diagram types have fixed spacing.
 public struct LayoutConfig: Sendable, Equatable {
     /// Padding around the diagram (default: 40, matches TS/ELK)
     public var padding: CGFloat

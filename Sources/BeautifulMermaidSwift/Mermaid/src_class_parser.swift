@@ -136,22 +136,9 @@ private func _parseClassDiagramEntry(_ lines: [String]) throws -> ClassDiagram {
                 continue
             }
 
-            if let annot = _firstGroup(#"^<<(\w+)>>$"#, rawLine) {
-                var cls = _ensureClass(&classMap, &classOrder, activeClassId)
-                cls.annotation = annot
-                classMap[activeClassId] = cls
-                continue
-            }
-
-            if let parsed = _parseMember(rawLine) {
-                var cls = _ensureClass(&classMap, &classOrder, activeClassId)
-                if parsed.isMethod {
-                    cls.methods.append(parsed.member)
-                } else {
-                    cls.attributes.append(parsed.member)
-                }
-                classMap[activeClassId] = cls
-            }
+            var cls = _ensureClass(&classMap, &classOrder, activeClassId)
+            _addBodyStatement(rawLine, to: &cls)
+            classMap[activeClassId] = cls
             continue
         }
 
@@ -163,6 +150,21 @@ private func _parseClassDiagramEntry(_ lines: [String]) throws -> ClassDiagram {
         if rawLine == "}", let ns = currentNamespace {
             diagram.namespaces.append(ns)
             currentNamespace = nil
+            continue
+        }
+
+        // Body on one line: `class A { +int x; +run() }`
+        if let groups = _groups(#"^class\s+([^\s{~]+)(?:\s*~(\w+)~)?\s*\{(.*)\}$"#, rawLine),
+           let id = groups[safe: 1], let body = groups[safe: 3] {
+            var cls = _ensureClass(&classMap, &classOrder, id)
+            if let generic = groups[safe: 2], !generic.isEmpty {
+                cls.label = "\(id)<\(generic)>"
+            }
+            for statement in body.components(separatedBy: ";") {
+                _addBodyStatement(statement, to: &cls)
+            }
+            classMap[id] = cls
+            currentNamespace?.classIds.append(id)
             continue
         }
 
@@ -190,11 +192,11 @@ private func _parseClassDiagramEntry(_ lines: [String]) throws -> ClassDiagram {
             continue
         }
 
-        if let groups = _groups(#"^class\s+(\S+?)\s*\{\s*<<(\w+)>>\s*\}$"#, rawLine),
-           let id = groups[safe: 1], let annot = groups[safe: 2] {
-            var cls = _ensureClass(&classMap, &classOrder, id)
-            cls.annotation = annot
-            classMap[id] = cls
+        // Before the member shorthand, which would read `A-->B: uses` as a member of "A-->B".
+        if let rel = _parseRelationship(rawLine) {
+            _ = _ensureClass(&classMap, &classOrder, rel.from)
+            _ = _ensureClass(&classMap, &classOrder, rel.to)
+            diagram.relationships.append(rel)
             continue
         }
 
@@ -210,15 +212,7 @@ private func _parseClassDiagramEntry(_ lines: [String]) throws -> ClassDiagram {
                     }
                     classMap[id] = cls
                 }
-                continue
             }
-        }
-
-        if let rel = _parseRelationship(rawLine) {
-            _ = _ensureClass(&classMap, &classOrder, rel.from)
-            _ = _ensureClass(&classMap, &classOrder, rel.to)
-            diagram.relationships.append(rel)
-            continue
         }
     }
 
@@ -236,6 +230,20 @@ private func _ensureClass(_ map: inout [String: ClassNode], _ order: inout [Stri
     return cls
 }
 
+private func _addBodyStatement(_ statement: String, to cls: inout ClassNode) {
+    let statement = statement.trimmingCharacters(in: .whitespacesAndNewlines)
+    if let annotation = _firstGroup(#"^<<(\w+)>>$"#, statement) {
+        cls.annotation = annotation
+        return
+    }
+    guard let parsed = _parseMember(statement) else { return }
+    if parsed.isMethod {
+        cls.methods.append(parsed.member)
+    } else {
+        cls.attributes.append(parsed.member)
+    }
+}
+
 private func _parseMember(_ line: String) -> _ParsedMember? {
     let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: #";$"#, with: "", options: .regularExpression)
     if trimmed.isEmpty { return nil }
@@ -247,12 +255,15 @@ private func _parseMember(_ line: String) -> _ParsedMember? {
         rest = String(rest.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    if let groups = _groups(#"^(.+?)\(([^)]*)\)(?:\s*(.+))?$"#, rest),
+    // The classifier (`$` static, `*` abstract) follows the parentheses or ends the line.
+    // Elsewhere, as in `copy(char* p)`, these characters are part of the signature.
+    if let groups = _groups(#"^(.+?)\(([^)]*)\)([$*]?)\s*(.*?)([$*]?)$"#, rest),
        let nameRaw = groups[safe: 1] {
         let params = groups[safe: 2]?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let type = groups[safe: 3]?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let isStatic = nameRaw.hasSuffix("$") || rest.contains("$")
-        let isAbstract = nameRaw.hasSuffix("*") || rest.contains("*")
+        let type = groups[safe: 4]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let classifiers = [String(nameRaw.suffix(1)), groups[safe: 3] ?? "", groups[safe: 5] ?? ""]
+        let isStatic = classifiers.contains("$")
+        let isAbstract = classifiers.contains("*")
         let cleanName = nameRaw.replacingOccurrences(of: #"[$*]$"#, with: "", options: .regularExpression)
         return _ParsedMember(
             member: ClassMember(
@@ -298,7 +309,13 @@ private func _parseMember(_ line: String) -> _ParsedMember? {
 
 private func _parseRelationship(_ line: String) -> ClassRelationship? {
     let pattern = #"^(\S+?)\s+(?:"([^"]*?)"\s+)?(<\|--|<\|\.\.|\*--|o--|-->|--\*|--o|--\|>|\.\.>|\.\.\|>|<--|<\.\.?|--)\s+(?:"([^"]*?)"\s+)?(\S+?)(?:\s*:\s*(.+))?$"#
-    guard let groups = _groups(pattern, line),
+    // Without spaces an arrow has to be told apart from the class names around it, so names are
+    // limited to word characters and `o` only counts as a marker when a space sets it off.
+    let name = #"[\w~]+(?:[-.][\w~]+)*"#
+    let compactPattern = "^(\(name))\\s*(?:\"([^\"]*?)\"\\s*)?"
+        + #"(<\|--|<\|\.\.|\*--|(?<=[\s"])o--|-->|--\*|--o(?=[\s"])|--\|>|\.\.>|\.\.\|>|<--|<\.\.|--)"#
+        + "\\s*(?:\"([^\"]*?)\"\\s*)?(\(name))(?:\\s*:\\s*(.+))?$"
+    guard let groups = _groups(pattern, line) ?? _groups(compactPattern, line),
           let from = groups[safe: 1],
           let arrow = groups[safe: 3],
           let to = groups[safe: 5]

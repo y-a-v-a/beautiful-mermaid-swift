@@ -94,9 +94,9 @@ public final class DiagramRenderer {
     ) {
         guard !text.isEmpty else { return }
         if text.contains("\n") {
-            // Use a wide rect centered on the point; drawMultilineText will vertically center the text block.
-            let rect = CGRect(x: point.x - 500, y: point.y - 500, width: 1000, height: 1000)
-            labelRenderer.drawMultilineText(text, in: rect, context: context, color: color, font: font, alignment: .center)
+            // An empty rect at the point: the text is aligned to its sides, which are all in the same place.
+            let rect = CGRect(origin: point, size: .zero)
+            labelRenderer.drawMultilineText(text, in: rect, context: context, color: color, font: font, alignment: alignment)
         } else {
             labelRenderer.drawText(text, at: point, context: context, color: color, font: font, alignment: alignment)
         }

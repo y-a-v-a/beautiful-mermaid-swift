@@ -20,6 +20,8 @@ public class EdgeRenderer {
         let color = theme.edgeColor(for: style)
         let baseLineWidth = config.strokeWidthConnector
         let lineWidth = style.strokeWidth ?? (baseLineWidth * style.lineStyle.widthMultiplier)
+        // Core Graphics draws a line of width 0 as a hairline.
+        guard lineWidth > 0 else { return }
 
         context.saveGState()
         context.setStrokeColor(color.cgColor)

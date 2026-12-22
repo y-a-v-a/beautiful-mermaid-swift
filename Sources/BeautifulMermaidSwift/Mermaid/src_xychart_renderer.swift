@@ -122,7 +122,8 @@ public func renderXYChartSvg(
             }
         }
 
-        for entries in columns.values {
+        let orderedColumns = columns.values.sorted { ($0[0].x, $0[0].y) < ($1[0].x, $1[0].y) }
+        for entries in orderedColumns {
             guard let first = entries.first else { continue }
 
             if !interactive {
@@ -455,14 +456,11 @@ private func _multiTooltipAbove(_ cx: Double, _ topY: Double, _ label: String, _
 // MARK: - Utilities
 
 private func _formatTipValue(_ v: Double) -> String {
-    if v == v.rounded() && abs(v) < 1e15 {
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .decimal
-        formatter.groupingSeparator = ","
-        formatter.maximumFractionDigits = 0
-        return formatter.string(from: NSNumber(value: v)) ?? String(Int(v))
-    }
-    return abs(v) < 10 ? String(format: "%.1f", v) : String(format: "%.0f", v)
+    let formatter = NumberFormatter()
+    formatter.locale = Locale(identifier: "en_US")
+    formatter.numberStyle = .decimal
+    formatter.maximumFractionDigits = 6
+    return formatter.string(from: NSNumber(value: v)) ?? String(v)
 }
 
 private func _r(_ n: Double) -> String {

@@ -62,15 +62,15 @@ extension DiagramRenderer {
 
             // Bars
             for bar in chart.bars {
-                let seriesColor = self._xySeriesColor(bar.colorIndex, accentHex: _hex(self.theme.effectiveAccent()), bgHex: _hex(self.theme.background))
-                let fillColor = self._mixCGColors(bgColor, seriesColor, ratio: 0.25)
+                let seriesColor = self._xySeriesColor(bar.colorIndex)
+                let fillColor = self.theme.background.mixed(with: seriesColor, amount: 0.25).cgColor
                 let barRect = CGRect(x: bar.x, y: fy(bar.y + bar.height), width: bar.width, height: bar.height)
                 let cr = min(8, bar.width / 2, bar.height / 2)
                 let barPath = CGPath(roundedRect: barRect, cornerWidth: cr, cornerHeight: cr, transform: nil)
                 ctx.addPath(barPath)
                 ctx.setFillColor(fillColor)
                 ctx.fillPath()
-                ctx.setStrokeColor(seriesColor)
+                ctx.setStrokeColor(seriesColor.cgColor)
                 ctx.setLineWidth(1.5)
                 ctx.addPath(barPath)
                 ctx.strokePath()
@@ -79,12 +79,12 @@ extension DiagramRenderer {
             // Lines
             for line in chart.lines {
                 if line.points.isEmpty { continue }
-                let seriesColor = self._xySeriesColor(line.colorIndex, accentHex: _hex(self.theme.effectiveAccent()), bgHex: _hex(self.theme.background))
+                let seriesColor = self._xySeriesColor(line.colorIndex)
                 let flipped = line.points.map { LinePoint(x: $0.x, y: fy($0.y), value: $0.value, label: $0.label) }
 
                 // Shadow
                 ctx.saveGState()
-                ctx.setStrokeColor(seriesColor)
+                ctx.setStrokeColor(seriesColor.cgColor)
                 ctx.setLineWidth(5)
                 ctx.setAlpha(0.12)
                 self._addCurvePath(ctx, flipped, offsetY: -2)
@@ -92,7 +92,7 @@ extension DiagramRenderer {
                 ctx.restoreGState()
 
                 // Main line
-                ctx.setStrokeColor(seriesColor)
+                ctx.setStrokeColor(seriesColor.cgColor)
                 ctx.setLineWidth(2.5)
                 ctx.setLineCap(.round)
                 ctx.setLineJoin(.round)
@@ -102,11 +102,11 @@ extension DiagramRenderer {
                 // Dots for sparse lines
                 if flipped.count <= 12 {
                     for p in flipped {
-                        ctx.setFillColor(seriesColor)
+                        ctx.setFillColor(seriesColor.cgColor)
                         ctx.fillEllipse(in: CGRect(x: p.x - 5, y: p.y - 5, width: 10, height: 10))
                         ctx.setFillColor(bgColor)
                         ctx.fillEllipse(in: CGRect(x: p.x - 3, y: p.y - 3, width: 6, height: 6))
-                        ctx.setFillColor(seriesColor)
+                        ctx.setFillColor(seriesColor.cgColor)
                         ctx.fillEllipse(in: CGRect(x: p.x - 2, y: p.y - 2, width: 4, height: 4))
                     }
                 }
@@ -158,22 +158,22 @@ extension DiagramRenderer {
             let legendFont = BMFont.systemFont(ofSize: 12, weight: .regular)
 
             for item in chart.legend {
-                let seriesColor = self._xySeriesColor(item.colorIndex, accentHex: _hex(self.theme.effectiveAccent()), bgHex: _hex(self.theme.background))
+                let seriesColor = self._xySeriesColor(item.colorIndex)
                 let iy = fy(item.y)
                 let sy = iy  // swatch center matches text visual center
                 if item.type == .bar {
-                    let fillColor = self._mixCGColors(bgColor, seriesColor, ratio: 0.25)
+                    let fillColor = self.theme.background.mixed(with: seriesColor, amount: 0.25).cgColor
                     let swatchRect = CGRect(x: item.x, y: sy - 5, width: 12, height: 10)
                     let swatchPath = CGPath(roundedRect: swatchRect, cornerWidth: 2, cornerHeight: 2, transform: nil)
                     ctx.addPath(swatchPath)
                     ctx.setFillColor(fillColor)
                     ctx.fillPath()
                     ctx.addPath(swatchPath)
-                    ctx.setStrokeColor(seriesColor)
+                    ctx.setStrokeColor(seriesColor.cgColor)
                     ctx.setLineWidth(1.5)
                     ctx.strokePath()
                 } else {
-                    ctx.setStrokeColor(seriesColor)
+                    ctx.setStrokeColor(seriesColor.cgColor)
                     ctx.setLineWidth(2.5)
                     ctx.setLineCap(.round)
                     ctx.move(to: CGPoint(x: item.x, y: sy))
@@ -185,19 +185,10 @@ extension DiagramRenderer {
         }
     }
 
-    private func _xySeriesColor(_ index: Int, accentHex: String?, bgHex: String?) -> CGColor {
-        if index == 0 { return theme.effectiveAccent().cgColor }
-        let hex = getSeriesColor(index, accentHex ?? _hex(theme.effectiveAccent()) ?? "#3b82f6", bgHex)
-        return BMColor(hex: hex).cgColor
-    }
-
-    private func _mixCGColors(_ bg: CGColor, _ fg: CGColor, ratio: CGFloat) -> CGColor {
-        let bgComps = bg.components ?? [1, 1, 1, 1]
-        let fgComps = fg.components ?? [0, 0, 0, 1]
-        let r = bgComps[0] * (1 - ratio) + fgComps[0] * ratio
-        let g = (bgComps.count > 1 ? bgComps[1] : bgComps[0]) * (1 - ratio) + (fgComps.count > 1 ? fgComps[1] : fgComps[0]) * ratio
-        let b = (bgComps.count > 2 ? bgComps[2] : bgComps[0]) * (1 - ratio) + (fgComps.count > 2 ? fgComps[2] : fgComps[0]) * ratio
-        return CGColor(red: r, green: g, blue: b, alpha: 1)
+    private func _xySeriesColor(_ index: Int) -> BMColor {
+        let accent = theme.effectiveAccent()
+        if index == 0 { return accent }
+        return BMColor(hex: getSeriesColor(index, _hex(accent) ?? "#3b82f6", _hex(theme.background)))
     }
 
     private func _addCurvePath(_ ctx: CGContext, _ points: [LinePoint], offsetY: Double = 0) {
@@ -265,7 +256,7 @@ extension DiagramRenderer {
         let line = CTLineCreateWithAttributedString(attrString)
         let textBounds = CTLineGetBoundsWithOptions(line, .useOpticalBounds)
         var ascent: CGFloat = 0, descent: CGFloat = 0
-        CTLineGetTypographicBounds(line, &ascent, &descent, nil)
+        _ = CTLineGetTypographicBounds(line, &ascent, &descent, nil)
 
         var drawX: CGFloat
         switch align {
@@ -279,6 +270,8 @@ extension DiagramRenderer {
         let drawY = CGFloat(y) - (ascent - descent) / 2
 
         ctx.saveGState()
+        // Contexts of UIKit can have a flipped text matrix, which is not part of the graphics state.
+        ctx.textMatrix = .identity
         ctx.textPosition = CGPoint(x: drawX, y: drawY)
         CTLineDraw(line, ctx)
         ctx.restoreGState()

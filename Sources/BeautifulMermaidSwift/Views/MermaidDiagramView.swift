@@ -48,8 +48,13 @@ public struct MermaidDiagramView: UIViewRepresentable {
         }
 
         DispatchQueue.main.async {
-            parseError = view.parseError
-            diagramBounds = view.diagramBounds
+            // Every write makes SwiftUI update the view again, so only write changes.
+            if parseError?.localizedDescription != view.parseError?.localizedDescription {
+                parseError = view.parseError
+            }
+            if diagramBounds != view.diagramBounds {
+                diagramBounds = view.diagramBounds
+            }
         }
     }
 }
@@ -102,8 +107,13 @@ public struct MermaidDiagramView: NSViewRepresentable {
         }
 
         DispatchQueue.main.async {
-            parseError = view.parseError
-            diagramBounds = view.diagramBounds
+            // Every write makes SwiftUI update the view again, so only write changes.
+            if parseError?.localizedDescription != view.parseError?.localizedDescription {
+                parseError = view.parseError
+            }
+            if diagramBounds != view.diagramBounds {
+                diagramBounds = view.diagramBounds
+            }
         }
     }
 }

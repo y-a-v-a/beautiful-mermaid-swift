@@ -17,8 +17,8 @@ final class VerificationStepExporterTests: XCTestCase {
 
     func testExportVerificationSteps() throws {
         let env = ProcessInfo.processInfo.environment
-        let inputDir = env["VERIFICATION_INPUT_DIR"] ?? defaultVerificationPath(component: "shared")
-        let outputDir = env["VERIFICATION_OUTPUT_DIR"] ?? defaultVerificationPath(component: "output/swift")
+        let inputDir = env["VERIFICATION_INPUT_DIR"] ?? ExporterPaths.samplesDirectory
+        let outputDir = env["VERIFICATION_OUTPUT_DIR"] ?? ExporterPaths.temporaryDirectory("steps")
 
         let diagramsPath = (inputDir as NSString).appendingPathComponent("test-diagrams.json")
         guard FileManager.default.fileExists(atPath: diagramsPath) else {
@@ -59,7 +59,7 @@ final class VerificationStepExporterTests: XCTestCase {
                 if let payload = try? JSONSerialization.data(withJSONObject: errorSteps, options: [.prettyPrinted, .sortedKeys]) {
                     try? payload.write(to: URL(fileURLWithPath: outPath))
                 }
-                fputs("Verification export failed (\(diagram.id)): \(error)\n", stderr)
+                XCTFail("Verification export failed (\(diagram.id)): \(error)")
             }
         }
 
@@ -108,7 +108,7 @@ final class VerificationStepExporterTests: XCTestCase {
             ]
 
         case "xychart":
-            let parsed = parseXYChart(lines)
+            let parsed = try parseXYChart(lines)
             let positioned = layoutXYChart(parsed)
             return [
                 ["diagramId": diagram.id, "step": "1-parsed", "timestamp": timestamp, "data": serializeXYChartParsed(parsed)],
@@ -331,11 +331,5 @@ final class VerificationStepExporterTests: XCTestCase {
             data["title"] = ["text": title.text, "x": title.x, "y": title.y] as [String: Any]
         }
         return data
-    }
-
-    private func defaultVerificationPath(component: String) -> String {
-        let cwd = FileManager.default.currentDirectoryPath
-        let root = (cwd as NSString).deletingLastPathComponent
-        return (root as NSString).appendingPathComponent("verification/\(component)")
     }
 }

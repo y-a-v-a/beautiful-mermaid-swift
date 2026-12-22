@@ -93,7 +93,10 @@ extension BMBezierPath {
 
 extension NSImage {
     public var cgImage: CGImage? {
-        cgImage(forProposedRect: nil, context: nil, hints: nil)
+        // The method below can return a copy with one pixel per point, so prefer the bitmap itself.
+        let bitmaps = representations.compactMap { $0 as? NSBitmapImageRep }
+        return bitmaps.max { $0.pixelsWide < $1.pixelsWide }?.cgImage
+            ?? cgImage(forProposedRect: nil, context: nil, hints: nil)
     }
 }
 
@@ -102,29 +105,21 @@ extension NSImage {
 // MARK: - BMColor Extensions
 
 extension BMColor {
+    /// Creates a color from a hexadecimal string of 3, 4, 6 or 8 digits, or any other text that
+    /// ``init(css:)`` accepts. Anything else gives black.
     public convenience init(hex: String) {
-        var raw = hex.trimmingCharacters(in: .whitespacesAndNewlines)
-        raw = raw.replacingOccurrences(of: "#", with: "")
-        var value: UInt64 = 0
-        Scanner(string: raw).scanHexInt64(&value)
+        self.init(CSSColor(hex) ?? CSSColor(red: 0, green: 0, blue: 0))
+    }
 
-        let r, g, b, a: CGFloat
-        switch raw.count {
-        case 6:
-            r = CGFloat((value & 0xFF0000) >> 16) / 255
-            g = CGFloat((value & 0x00FF00) >> 8) / 255
-            b = CGFloat(value & 0x0000FF) / 255
-            a = 1
-        case 8:
-            r = CGFloat((value & 0xFF000000) >> 24) / 255
-            g = CGFloat((value & 0x00FF0000) >> 16) / 255
-            b = CGFloat((value & 0x0000FF00) >> 8) / 255
-            a = CGFloat(value & 0x000000FF) / 255
-        default:
-            r = 0; g = 0; b = 0; a = 1
-        }
+    /// Creates a color from CSS text: hexadecimal, `rgb()`, `rgba()`, a named color, `transparent`
+    /// or `none`. Returns `nil` when the text is not a color.
+    public convenience init?(css: String) {
+        guard let color = CSSColor(css) else { return nil }
+        self.init(color)
+    }
 
-        self.init(red: r, green: g, blue: b, alpha: a)
+    convenience init(_ color: CSSColor) {
+        self.init(red: color.red, green: color.green, blue: color.blue, alpha: color.alpha)
     }
 
     /// Compare two colors by their RGBA components (avoids hexString round-trip loss and alpha drop)
@@ -135,23 +130,18 @@ extension BMColor {
         getRed(&r1, green: &g1, blue: &b1, alpha: &a1)
         other.getRed(&r2, green: &g2, blue: &b2, alpha: &a2)
         #elseif canImport(AppKit)
-        if let c1 = usingColorSpace(.deviceRGB), let c2 = other.usingColorSpace(.deviceRGB) {
-            c1.getRed(&r1, green: &g1, blue: &b1, alpha: &a1)
-            c2.getRed(&r2, green: &g2, blue: &b2, alpha: &a2)
+        // Pattern colors, for example, have no components to compare.
+        guard let c1 = usingColorSpace(.sRGB), let c2 = other.usingColorSpace(.sRGB) else {
+            return isEqual(other)
         }
+        c1.getRed(&r1, green: &g1, blue: &b1, alpha: &a1)
+        c2.getRed(&r2, green: &g2, blue: &b2, alpha: &a2)
         #endif
         return r1 == r2 && g1 == g2 && b1 == b2 && a1 == a2
     }
 
     public var hexString: String {
-        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-        #if targetEnvironment(macCatalyst) || canImport(UIKit)
-        getRed(&r, green: &g, blue: &b, alpha: &a)
-        #elseif canImport(AppKit)
-        guard let rgbColor = usingColorSpace(.deviceRGB) else { return "#000000" }
-        rgbColor.getRed(&r, green: &g, blue: &b, alpha: &a)
-        #endif
-        return String(format: "#%02X%02X%02X", Int(r * 255), Int(g * 255), Int(b * 255))
+        _hex(self) ?? "#000000"
     }
 
     public func mixed(with other: BMColor, amount: CGFloat) -> BMColor {
@@ -162,7 +152,7 @@ extension BMColor {
         getRed(&r1, green: &g1, blue: &b1, alpha: &a1)
         other.getRed(&r2, green: &g2, blue: &b2, alpha: &a2)
         #elseif canImport(AppKit)
-        if let c1 = usingColorSpace(.deviceRGB), let c2 = other.usingColorSpace(.deviceRGB) {
+        if let c1 = usingColorSpace(.sRGB), let c2 = other.usingColorSpace(.sRGB) {
             c1.getRed(&r1, green: &g1, blue: &b1, alpha: &a1)
             c2.getRed(&r2, green: &g2, blue: &b2, alpha: &a2)
         }
