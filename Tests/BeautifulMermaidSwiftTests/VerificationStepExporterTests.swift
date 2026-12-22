@@ -108,7 +108,7 @@ final class VerificationStepExporterTests: XCTestCase {
             ]
 
         case "xychart":
-            let parsed = parseXYChart(lines)
+            let parsed = try parseXYChart(lines)
             let positioned = layoutXYChart(parsed)
             return [
                 ["diagramId": diagram.id, "step": "1-parsed", "timestamp": timestamp, "data": serializeXYChartParsed(parsed)],

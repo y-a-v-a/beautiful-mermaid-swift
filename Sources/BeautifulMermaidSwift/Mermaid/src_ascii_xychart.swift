@@ -62,11 +62,8 @@ public func renderXYChartAscii(
     _ config: AsciiConfig,
     _ colorMode: ColorMode,
     _ theme: AsciiTheme
-) -> String {
-    let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
-        .map { $0.trimmingCharacters(in: .whitespaces) }
-        .filter { !$0.isEmpty && !$0.hasPrefix("%%") }
-    let chart = parseXYChart(lines)
+) throws -> String {
+    let chart = try parseXYChart(MermaidSource.statements(in: text))
     let ch = config.useAscii ? ASC : UNI
 
     if chart.horizontal {
@@ -86,7 +83,7 @@ private func _renderVertical(
 
     guard let yRange = chart.yAxis.range else { return "" }
     let yTicks = _niceTickValues(yRange.min, yRange.max)
-    let yLabels = yTicks.map { _formatTickValue($0) }
+    let yLabels = _tickLabels(yTicks)
     let yGutter = (yLabels.map(\.count).max() ?? 0) + 1
 
     let plotW = max(PLOT_WIDTH, dataCount * 6)
@@ -114,8 +111,9 @@ private func _renderVertical(
     let valueToRow: (Double) -> Int = { v in
         let t = (v - yRange.min) / (yRange.max - yRange.min == 0 ? 1 : yRange.max - yRange.min)
         let scaled = t * Double(plotH - 1)
-        guard scaled.isFinite, abs(scaled) < 1e15 else { return 0 }
-        return Int(round(scaled))
+        guard !scaled.isNaN else { return 0 }
+        // Anything outside the plot sits just past its edge; drawing loops over the rows between.
+        return Int(round(min(max(scaled, -1), Double(plotH))))
     }
     let bandCenter: (Int) -> Int = { i in plotLeft + (bandW * (2 * i + 1)) / (2) }
 
@@ -137,11 +135,10 @@ private func _renderVertical(
     }
     _set(&canvas, &roles, xAxisRow, plotLeft - 1, ch.origin, .border)
 
-    for tick in yTicks {
+    for (tick, label) in zip(yTicks, yLabels) {
         let row = valueToRow(tick)
         if row < 0 || row >= plotH { continue }
         let displayRow = plotTop + (plotH - 1 - row)
-        let label = _formatTickValue(tick)
         _set(&canvas, &roles, displayRow, plotLeft - 1, row == 0 ? ch.origin : ch.yTick, .border)
         let labelStart = yGutter - label.count
         _writeText(&canvas, &roles, displayRow, max(0, labelStart), label, .text)
@@ -179,7 +176,7 @@ private func _renderVertical(
     // 7. Bars
     var barEntries: [(data: [Double], globalIdx: Int)] = []
     for si in 0..<chart.series.count {
-        if chart.series[si].type == .bar { barEntries.append((chart.series[si].data, si)) }
+        if chart.series[si].type == .bar { barEntries.append((Array(chart.series[si].data.prefix(dataCount)), si)) }
     }
 
     if !barEntries.isEmpty {
@@ -187,7 +184,7 @@ private func _renderVertical(
         let usable = max(1, bandW - 2)
         let singleBarW = max(1, min(usable / barCount, 8))
         let groupW = singleBarW * barCount + (barCount - 1)
-        let baseRow = valueToRow(max(0, yRange.min))
+        let baseRow = valueToRow(min(max(0, yRange.min), yRange.max))
 
         for bIdx in 0..<barEntries.count {
             let entry = barEntries[bIdx]
@@ -213,7 +210,7 @@ private func _renderVertical(
     // 8. Lines
     var lineEntries: [(data: [Double], globalIdx: Int)] = []
     for si in 0..<chart.series.count {
-        if chart.series[si].type == .line { lineEntries.append((chart.series[si].data, si)) }
+        if chart.series[si].type == .line { lineEntries.append((Array(chart.series[si].data.prefix(dataCount)), si)) }
     }
 
     for entry in lineEntries {
@@ -261,8 +258,8 @@ private func _renderHorizontal(
     let valueToCol: (Double) -> Int = { v in
         let t = (v - yRange.min) / (yRange.max - yRange.min == 0 ? 1 : yRange.max - yRange.min)
         let scaled = t * Double(plotW - 1)
-        guard scaled.isFinite, abs(scaled) < 1e15 else { return plotLeft }
-        return plotLeft + Int(round(scaled))
+        guard !scaled.isNaN else { return plotLeft }
+        return plotLeft + Int(round(min(max(scaled, -1), Double(plotW))))
     }
     let bandMid: (Int) -> Int = { i in plotTop + (bandH * (2 * i + 1)) / 2 }
 
@@ -294,11 +291,10 @@ private func _renderHorizontal(
     for c in plotLeft..<(plotLeft + plotW) {
         _set(&canvas, &roles, xAxisRow, c, ch.hLine, .border)
     }
-    for tick in valueTicks {
+    for (tick, label) in zip(valueTicks, _tickLabels(valueTicks)) {
         let cx = valueToCol(tick)
         if cx < plotLeft || cx >= plotLeft + plotW { continue }
         _set(&canvas, &roles, xAxisRow, cx, ch.xTick, .border)
-        let label = _formatTickValue(tick)
         _writeText(&canvas, &roles, xAxisRow + 1, cx - label.count / 2, label, .text)
     }
 
@@ -321,14 +317,14 @@ private func _renderHorizontal(
     // Bars (horizontal)
     var barEntries: [(data: [Double], globalIdx: Int)] = []
     for si in 0..<chart.series.count {
-        if chart.series[si].type == .bar { barEntries.append((chart.series[si].data, si)) }
+        if chart.series[si].type == .bar { barEntries.append((Array(chart.series[si].data.prefix(dataCount)), si)) }
     }
 
     if !barEntries.isEmpty {
         let barCount = barEntries.count
         let singleBarH = 1
         let groupH = singleBarH * barCount + (barCount - 1)
-        let baseCol = valueToCol(max(0, yRange.min))
+        let baseCol = valueToCol(min(max(0, yRange.min), yRange.max))
 
         for bIdx in 0..<barEntries.count {
             let entry = barEntries[bIdx]
@@ -353,7 +349,7 @@ private func _renderHorizontal(
     // Lines (horizontal staircase)
     var lineEntries: [(data: [Double], globalIdx: Int)] = []
     for si in 0..<chart.series.count {
-        if chart.series[si].type == .line { lineEntries.append((chart.series[si].data, si)) }
+        if chart.series[si].type == .line { lineEntries.append((Array(chart.series[si].data.prefix(dataCount)), si)) }
     }
 
     for entry in lineEntries {

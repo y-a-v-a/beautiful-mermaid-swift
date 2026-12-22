@@ -51,8 +51,9 @@ private func _layoutVertical(_ chart: XYChart) -> PositionedXYChart {
         return PositionedXYChart(width: 0, height: 0, title: nil, xAxis: PositionedXYAxis(title: nil, ticks: [], line: AxisLine(x1: 0, y1: 0, x2: 0, y2: 0)), yAxis: PositionedXYAxis(title: nil, ticks: [], line: AxisLine(x1: 0, y1: 0, x2: 0, y2: 0)), plotArea: XYPlotArea(x: 0, y: 0, width: 0, height: 0), bars: [], lines: [], gridLines: [], legend: [])
     }
     let yTicks = _niceTickValues(yRange.min, yRange.max)
+    let yTickLabels = _tickLabels(yTicks)
     let maxYLabelWidth = max(
-        yTicks.map({ original_src_styles.estimateTextWidth(_formatTickValue($0), XY.axisLabelFontSize, XY.axisLabelFontWeight) }).max() ?? 0,
+        yTickLabels.map({ original_src_styles.estimateTextWidth($0, XY.axisLabelFontSize, XY.axisLabelFontWeight) }).max() ?? 0,
         XY.yLabelWidth
     )
 
@@ -79,9 +80,9 @@ private func _layoutVertical(_ chart: XYChart) -> PositionedXYChart {
     let catLabels = _getCategoryLabels(chart, dataCount)
     let xTicks = _buildXTicks(chart, xScale, top + plotH, bandWidth)
 
-    let yAxisTicks: [XYAxisTick] = yTicks.map { v in
+    let yAxisTicks: [XYAxisTick] = zip(yTicks, yTickLabels).map { v, label in
         XYAxisTick(
-            label: _formatTickValue(v),
+            label: label,
             x: left, y: yScale(v),
             tx: left - XY.tickLength, ty: yScale(v),
             labelX: left - XY.yLabelGap, labelY: yScale(v),
@@ -95,7 +96,7 @@ private func _layoutVertical(_ chart: XYChart) -> PositionedXYChart {
 
     let colorMap = chart.series.indices.map { $0 }
 
-    let bars = _layoutBars(chart, xScale, yScale, bandWidth, yRange.min, catLabels, colorMap)
+    let bars = _layoutBars(chart, xScale, yScale, bandWidth, yRange, catLabels, colorMap)
     let lines = _layoutLines(chart, xScale, yScale, catLabels, colorMap)
 
     let legendY = XY.padding + (hasTitle ? XY.titleHeight : 0) + XY.legendHeight / 2
@@ -161,9 +162,9 @@ private func _layoutHorizontal(_ chart: XYChart) -> PositionedXYChart {
     let bandHeight = plotH / Double(dataCount)
     let catScale: (Int) -> Double = { i in top + (Double(i) + 0.5) * bandHeight }
 
-    let xTicks: [XYAxisTick] = valueTicks.map { v in
+    let xTicks: [XYAxisTick] = zip(valueTicks, _tickLabels(valueTicks)).map { v, label in
         XYAxisTick(
-            label: _formatTickValue(v), x: valueScale(v), y: top + plotH,
+            label: label, x: valueScale(v), y: top + plotH,
             tx: valueScale(v), ty: top + plotH + XY.tickLength,
             labelX: valueScale(v), labelY: top + plotH + 18,
             textAnchor: "middle"
@@ -202,8 +203,8 @@ private func _layoutHorizontal(_ chart: XYChart) -> PositionedXYChart {
                 let cy = catScale(i)
                 let groupTop = cy - groupH / 2
                 let by = groupTop + Double(bIdx) * (singleBarH + XY.barGroupGap)
-                let valX = valueScale(max(s.data[i], yRange.min))
-                let baseX = valueScale(max(0, yRange.min))
+                let valX = valueScale(_clamped(s.data[i], to: yRange))
+                let baseX = valueScale(_clamped(0, to: yRange))
                 bars.append(PositionedBar(
                     x: min(baseX, valX), y: by,
                     width: abs(valX - baseX), height: singleBarH,
@@ -255,18 +256,15 @@ private func _layoutHorizontal(_ chart: XYChart) -> PositionedXYChart {
 // MARK: - Shared helpers (also used by ASCII renderer)
 
 func _getDataCount(_ chart: XYChart) -> Int {
-    if let cats = chart.xAxis.categories { return cats.count }
-    for s in chart.series {
-        if !s.data.isEmpty { return s.data.count }
-    }
-    return 1
+    if let cats = chart.xAxis.categories, !cats.isEmpty { return cats.count }
+    return max(1, chart.series.map(\.data.count).max() ?? 1)
 }
 
 func _getCategoryLabels(_ chart: XYChart, _ count: Int) -> [String] {
-    if let cats = chart.xAxis.categories { return cats }
+    if let cats = chart.xAxis.categories, !cats.isEmpty { return cats }
     if let range = chart.xAxis.range {
         let step = count > 1 ? (range.max - range.min) / Double(count - 1) : 0
-        return (0..<count).map { _formatTickValue(range.min + step * Double($0)) }
+        return _tickLabels((0..<count).map { range.min + step * Double($0) })
     }
     return (0..<count).map { String($0 + 1) }
 }
@@ -276,30 +274,57 @@ func _niceTickValues(_ min: Double, _ max: Double) -> [Double] {
     if range <= 0 { return [min] }
 
     let rawInterval = range / 6.0
-    let magnitude = pow(10, floor(log10(rawInterval)))
+    let exponent = floor(log10(rawInterval))
+    let magnitude = pow(10, exponent)
     let residual = rawInterval / magnitude
-    let niceInterval: Double
-    if residual <= 1.5 { niceInterval = magnitude }
-    else if residual <= 3 { niceInterval = 2 * magnitude }
-    else if residual <= 7 { niceInterval = 5 * magnitude }
-    else { niceInterval = 10 * magnitude }
+    let factor: Double
+    if residual <= 1.5 { factor = 1 }
+    else if residual <= 3 { factor = 2 }
+    else if residual <= 7 { factor = 5 }
+    else { factor = 10 }
+    let interval = factor * magnitude
 
-    let start = ceil(min / niceInterval) * niceInterval
-    var ticks: [Double] = []
-    var v = start
-    while v <= max + niceInterval * 0.001 {
-        ticks.append((v * 1e10).rounded() / 1e10)
-        v += niceInterval
+    // Ticks are whole multiples of the interval. Counting them, rather than adding the interval
+    // up, keeps the loop finite when the interval is below the precision of the values.
+    let first = ceil(min / interval)
+    let last = floor(max / interval + 0.001)
+    guard range.isFinite, first.isFinite, last.isFinite, first + 1 != first, last >= first, last - first <= 20 else {
+        return [min, max]
     }
-    return ticks
+    return (0...Int(last - first)).map { offset in
+        let multiple = (first + Double(offset)) * factor
+        return exponent < 0 ? multiple / pow(10, -exponent) : multiple * magnitude
+    }
 }
 
-func _formatTickValue(_ v: Double) -> String {
-    if v == v.rounded() && abs(v) < 1e15 { return String(Int(v)) }
-    return abs(v) < 10 ? String(format: "%.1f", v) : String(format: "%.0f", v)
+/// Labels for the values of one axis, with as many decimals as it takes to tell them apart.
+func _tickLabels(_ values: [Double]) -> [String] {
+    let step = zip(values, values.dropFirst()).map { abs($1 - $0) }.filter { $0 > 0 }.min()
+    let tolerance = (step ?? abs(values.first ?? 0)) * 0.01
+    let decimals = (0...12).first { decimals in
+        let scale = pow(10, Double(decimals))
+        return values.allSatisfy { value in
+            let scaled = value * scale
+            return !scaled.isFinite || abs(scaled - scaled.rounded()) <= tolerance * scale
+        }
+    } ?? 12
+
+    return values.map { value in
+        var label = String(format: "%.\(decimals)f", value)
+        if label.contains(".") {
+            while label.hasSuffix("0") { label.removeLast() }
+            if label.hasSuffix(".") { label.removeLast() }
+        }
+        return label == "-0" ? "0" : label
+    }
 }
 
 // MARK: - Private helpers
+
+/// Bars stay inside the plot area when a value, or zero, lies outside the axis range.
+private func _clamped(_ value: Double, to range: (min: Double, max: Double)) -> Double {
+    min(max(value, range.min), range.max)
+}
 
 private func _buildXTicks(_ chart: XYChart, _ xScale: (Int) -> Double, _ axisY: Double, _ bandWidth: Double) -> [XYAxisTick] {
     let count = _getDataCount(chart)
@@ -316,7 +341,7 @@ private func _buildXTicks(_ chart: XYChart, _ xScale: (Int) -> Double, _ axisY: 
 
 private func _layoutBars(
     _ chart: XYChart, _ xScale: (Int) -> Double, _ yScale: (Double) -> Double,
-    _ bandWidth: Double, _ yMin: Double, _ catLabels: [String], _ colorMap: [Int]
+    _ bandWidth: Double, _ yRange: (min: Double, max: Double), _ catLabels: [String], _ colorMap: [Int]
 ) -> [PositionedBar] {
     let barSeries = chart.series.filter { $0.type == .bar }
     let barCount = barSeries.count
@@ -335,8 +360,8 @@ private func _layoutBars(
             let cx = xScale(i)
             let groupLeft = cx - groupW / 2
             let bx = groupLeft + Double(bIdx) * (singleBarW + XY.barGroupGap)
-            let valY = yScale(s.data[i])
-            let baseY = yScale(max(0, yMin))
+            let valY = yScale(_clamped(s.data[i], to: yRange))
+            let baseY = yScale(_clamped(0, to: yRange))
             bars.append(PositionedBar(
                 x: bx, y: min(valY, baseY),
                 width: singleBarW, height: abs(baseY - valY),
