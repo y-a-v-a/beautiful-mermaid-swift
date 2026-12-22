@@ -149,20 +149,47 @@ public class LabelRenderer {
     }
 
     private func styledFont(_ font: BMFont, bold: Bool, italic: Bool) -> BMFont {
-        guard bold || italic else { return font }
-        #if targetEnvironment(macCatalyst) || canImport(UIKit)
+        var result = font
+        if bold {
+            // The names of system fonts start with a dot. They have a font for every weight, and adding
+            // the bold trait can leave one that already has a weight as it is.
+            result = font.fontName.hasPrefix(".") ? boldSystemFont(like: font) : addingTrait(.bold, to: font)
+        }
+        if italic {
+            result = addingTrait(.italic, to: result)
+        }
+        return result
+    }
+
+    private enum FontTrait {
+        case bold
+        case italic
+    }
+
+    #if targetEnvironment(macCatalyst) || canImport(UIKit)
+    private func boldSystemFont(like font: BMFont) -> BMFont {
+        font.fontDescriptor.symbolicTraits.contains(.traitMonoSpace)
+            ? .monospacedSystemFont(ofSize: font.pointSize, weight: .bold)
+            : .systemFont(ofSize: font.pointSize, weight: .bold)
+    }
+
+    private func addingTrait(_ trait: FontTrait, to font: BMFont) -> BMFont {
         var traits = font.fontDescriptor.symbolicTraits
-        if bold { traits.insert(.traitBold) }
-        if italic { traits.insert(.traitItalic) }
+        traits.insert(trait == .bold ? .traitBold : .traitItalic)
         return font.fontDescriptor.withSymbolicTraits(traits)
             .map { UIFont(descriptor: $0, size: font.pointSize) } ?? font
-        #elseif canImport(AppKit)
-        var traits: NSFontTraitMask = []
-        if bold { traits.insert(.boldFontMask) }
-        if italic { traits.insert(.italicFontMask) }
-        return NSFontManager.shared.convert(font, toHaveTrait: traits)
-        #endif
     }
+    #elseif canImport(AppKit)
+    private func boldSystemFont(like font: BMFont) -> BMFont {
+        font.isFixedPitch
+            ? .monospacedSystemFont(ofSize: font.pointSize, weight: .bold)
+            : .systemFont(ofSize: font.pointSize, weight: .bold)
+    }
+
+    private func addingTrait(_ trait: FontTrait, to font: BMFont) -> BMFont {
+        NSFontManager.shared.convert(font, toHaveTrait: trait == .bold ? .boldFontMask : .italicFontMask)
+    }
+    #endif
 
     /// Draws into the given context, which has its origin at the top left. UIKit and AppKit draw text
     /// into their current context, so it is made current for as long as this takes.

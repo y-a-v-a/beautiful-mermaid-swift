@@ -10,6 +10,15 @@ import AppKit
 /// Tests of the Core Graphics renderer, which look at the pixels it draws.
 final class ImageRenderingTests: XCTestCase {
 
+    private struct Pixel {
+        let red, green, blue, alpha: UInt8
+
+        var isReddish: Bool { alpha > 200 && red > 200 && green < 90 && blue < 90 }
+        var isGreenish: Bool { alpha > 200 && green > 100 && red < 90 && blue < 90 }
+        var isDark: Bool { alpha > 200 && red < 100 && green < 100 && blue < 100 }
+        var isGray: Bool { max(red, green, blue) - min(red, green, blue) <= 20 }
+    }
+
     /// The pixels of an image, with the first row at the top.
     private struct Bitmap {
         let width: Int
@@ -29,25 +38,38 @@ final class ImageRenderingTests: XCTestCase {
             self.bytes = bytes
         }
 
-        func pixel(_ x: Int, _ y: Int) -> [UInt8] {
+        func pixel(_ x: Int, _ y: Int) -> Pixel {
             let start = (y * width + x) * 4
-            return Array(bytes[start..<start + 4])
+            return Pixel(red: bytes[start], green: bytes[start + 1], blue: bytes[start + 2], alpha: bytes[start + 3])
+        }
+
+        /// The columns of the pixels in a row that satisfy the condition.
+        func columns(inRow y: Int, where matches: (Pixel) -> Bool) -> [Int] {
+            (0..<width).filter { matches(pixel($0, y)) }
         }
 
         /// The rectangle around all pixels that satisfy the condition, or `nil` when there are none.
-        func bounds(where matches: ([UInt8]) -> Bool) -> CGRect? {
+        func bounds(where matches: (Pixel) -> Bool) -> CGRect? {
             var bounds: CGRect?
             for y in 0..<height {
-                for x in 0..<width where matches(pixel(x, y)) {
-                    let rect = CGRect(x: x, y: y, width: 1, height: 1)
-                    bounds = bounds?.union(rect) ?? rect
-                }
+                let columns = columns(inRow: y, where: matches)
+                guard let first = columns.first, let last = columns.last else { continue }
+                let row = CGRect(x: first, y: y, width: last - first + 1, height: 1)
+                bounds = bounds?.union(row) ?? row
             }
             return bounds
         }
 
-        func count(where matches: ([UInt8]) -> Bool) -> Int {
-            stride(from: 0, to: bytes.count, by: 4).filter { matches(Array(bytes[$0..<$0 + 4])) }.count
+        func count(where matches: (Pixel) -> Bool) -> Int {
+            (0..<height).reduce(0) { $0 + columns(inRow: $1, where: matches).count }
+        }
+
+        /// The pixels in a rectangle that satisfy the condition, as text for a failure message.
+        func picture(of rect: CGRect, where matches: (Pixel) -> Bool) -> String {
+            let step = max(1, Int(max(rect.width, rect.height)) / 40)
+            return stride(from: Int(rect.minY), to: Int(rect.maxY), by: step).map { y in
+                String(stride(from: Int(rect.minX), to: Int(rect.maxX), by: step).map { matches(pixel($0, y)) ? "#" : "." })
+            }.joined(separator: "\n")
         }
     }
 
@@ -58,16 +80,12 @@ final class ImageRenderingTests: XCTestCase {
         return try Bitmap(XCTUnwrap(image.cgImage))
     }
 
-    private func isReddish(_ pixel: [UInt8]) -> Bool { pixel[3] > 200 && pixel[0] > 200 && pixel[1] < 90 && pixel[2] < 90 }
-    private func isGreenish(_ pixel: [UInt8]) -> Bool { pixel[3] > 200 && pixel[1] > 100 && pixel[0] < 90 && pixel[2] < 90 }
-    private func isDark(_ pixel: [UInt8]) -> Bool { pixel[3] > 200 && pixel[0] < 100 && pixel[1] < 100 && pixel[2] < 100 }
-
     // MARK: - Orientation and size
 
     func testFirstNodeIsAtTheTop() throws {
         let bitmap = try bitmap("graph TD\nA --> B\nstyle A fill:#ff0000\nstyle B fill:#008000")
-        let first = try XCTUnwrap(bitmap.bounds(where: isReddish))
-        let second = try XCTUnwrap(bitmap.bounds(where: isGreenish))
+        let first = try XCTUnwrap(bitmap.bounds(where: \.isReddish))
+        let second = try XCTUnwrap(bitmap.bounds(where: \.isGreenish))
         XCTAssertLessThan(first.maxY, second.minY)
     }
 
@@ -79,10 +97,11 @@ final class ImageRenderingTests: XCTestCase {
         )
         for source in ["graph TD\nA[T]", "xychart-beta\ntitle \"T\"\nbar [1, 2]"] {
             // The bar of a T is wide and at the top.
-            let bitmap = try bitmap(source, theme: redText, scale: 8)
-            let text = try XCTUnwrap(bitmap.bounds(where: isReddish), source)
-            func widthOfRow(_ y: Int) -> Int { (0..<bitmap.width).filter { isReddish(bitmap.pixel($0, y)) }.count }
-            XCTAssertGreaterThan(widthOfRow(Int(text.minY) + 3), 2 * widthOfRow(Int(text.maxY) - 4), source)
+            let bitmap = try bitmap(source, theme: redText, scale: 4)
+            let text = try XCTUnwrap(bitmap.bounds(where: \.isReddish), source)
+            let top = bitmap.columns(inRow: Int(text.minY) + 2, where: \.isReddish).count
+            let bottom = bitmap.columns(inRow: Int(text.maxY) - 3, where: \.isReddish).count
+            XCTAssertGreaterThan(top, 2 * bottom, "\(source)\n\(text)\n\(bitmap.picture(of: text, where: \.isReddish))")
         }
     }
 
@@ -106,13 +125,13 @@ final class ImageRenderingTests: XCTestCase {
     func testStylesAcceptCSSColors() throws {
         for color in ["red", "#f00", "#ff0000", "rgb(255, 0, 0)"] {
             let bitmap = try bitmap("graph TD\nA[ ]\nstyle A fill:\(color)")
-            XCTAssertGreaterThan(bitmap.count(where: isReddish), 500, color)
+            XCTAssertGreaterThan(bitmap.count(where: \.isReddish), 500, color)
         }
     }
 
     func testStyleThatIsNotAColorIsIgnored() throws {
         let bitmap = try bitmap("graph TD\nA[ ]\nstyle A fill:notacolor")
-        XCTAssertLessThan(bitmap.count(where: isDark), 100)
+        XCTAssertLessThan(bitmap.count(where: \.isDark), 100)
     }
 
     func testGrayscaleThemeColors() throws {
@@ -121,13 +140,12 @@ final class ImageRenderingTests: XCTestCase {
             "xychart-beta\nx-axis [a, b]\ny-axis 0 --> 10\nbar [8, 9]",
             theme: DiagramTheme(background: .white, foreground: .black)
         )
-        let colored = bitmap.count { pixel in Int(pixel.prefix(3).max()!) - Int(pixel.prefix(3).min()!) > 20 }
-        XCTAssertEqual(colored, 0)
+        XCTAssertEqual(bitmap.count { !$0.isGray }, 0)
     }
 
     func testTransparentTheme() throws {
         let theme = whiteTheme.withTransparent()
-        XCTAssertEqual(try bitmap("graph TD\nA --> B", theme: theme).pixel(0, 0)[3], 0)
+        XCTAssertEqual(try bitmap("graph TD\nA --> B", theme: theme).pixel(0, 0).alpha, 0)
         XCTAssertFalse(try MermaidRenderer.renderSVG(source: "graph TD\nA --> B", theme: theme).contains("background:"))
     }
 
@@ -173,8 +191,8 @@ final class ImageRenderingTests: XCTestCase {
             "text", at: CGPoint(x: 100, y: 50), context: given,
             color: BMColor(hex: "#ff0000"), font: .systemFont(ofSize: 30)
         )
-        XCTAssertGreaterThan(try Bitmap(XCTUnwrap(given.makeImage())).count(where: isReddish), 0)
-        XCTAssertEqual(try Bitmap(XCTUnwrap(current.makeImage())).count(where: { $0[3] > 0 }), 0)
+        XCTAssertGreaterThan(try Bitmap(XCTUnwrap(given.makeImage())).count(where: \.isReddish), 0)
+        XCTAssertEqual(try Bitmap(XCTUnwrap(current.makeImage())).count(where: { $0.alpha > 0 }), 0)
     }
 
     // MARK: - Sequence diagrams
@@ -192,7 +210,7 @@ final class ImageRenderingTests: XCTestCase {
 
         let bitmap = try bitmap(source, theme: theme)
         let row = Int((activation.topY + activation.bottomY) / 2)
-        let red = (0..<bitmap.width).filter { isReddish(bitmap.pixel($0, row)) }
+        let red = bitmap.columns(inRow: row, where: \.isReddish)
         XCTAssertEqual(Double(try XCTUnwrap(red.first) + XCTUnwrap(red.last) + 1) / 2, lifeline.x, accuracy: 1)
     }
 }
