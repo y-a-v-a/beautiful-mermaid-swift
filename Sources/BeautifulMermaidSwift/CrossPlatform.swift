@@ -128,7 +128,7 @@ extension BMColor {
         other.getRed(&r2, green: &g2, blue: &b2, alpha: &a2)
         #elseif canImport(AppKit)
         // Pattern colors, for example, have no components to compare.
-        guard let c1 = usingColorSpace(.deviceRGB), let c2 = other.usingColorSpace(.deviceRGB) else {
+        guard let c1 = usingColorSpace(.sRGB), let c2 = other.usingColorSpace(.sRGB) else {
             return isEqual(other)
         }
         c1.getRed(&r1, green: &g1, blue: &b1, alpha: &a1)
@@ -149,7 +149,7 @@ extension BMColor {
         getRed(&r1, green: &g1, blue: &b1, alpha: &a1)
         other.getRed(&r2, green: &g2, blue: &b2, alpha: &a2)
         #elseif canImport(AppKit)
-        if let c1 = usingColorSpace(.deviceRGB), let c2 = other.usingColorSpace(.deviceRGB) {
+        if let c1 = usingColorSpace(.sRGB), let c2 = other.usingColorSpace(.sRGB) {
             c1.getRed(&r1, green: &g1, blue: &b1, alpha: &a1)
             c2.getRed(&r2, green: &g2, blue: &b2, alpha: &a2)
         }

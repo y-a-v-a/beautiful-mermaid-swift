@@ -16,7 +16,7 @@ func _hex(_ color: BMColor) -> String? {
     var a: CGFloat = 0
     guard color.getRed(&r, green: &g, blue: &b, alpha: &a) else { return nil }
     #elseif canImport(AppKit)
-    guard let rgb = color.usingColorSpace(.deviceRGB) else { return nil }
+    guard let rgb = color.usingColorSpace(.sRGB) else { return nil }
     var r: CGFloat = 0
     var g: CGFloat = 0
     var b: CGFloat = 0
