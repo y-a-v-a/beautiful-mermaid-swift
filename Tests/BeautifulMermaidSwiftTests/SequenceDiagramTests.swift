@@ -42,6 +42,22 @@ final class SequenceDiagramTests: XCTestCase {
         XCTAssertGreaterThan(try XCTUnwrap(layout.seqActivations.first).bottomY, layout.seqActivations[0].topY)
     }
 
+    func testActivationSpansNotes() throws {
+        let start = "sequenceDiagram\nA->>B: start\n"
+        for body in ["activate B\nNote over B: working\ndeactivate B", "activate B\nNote over B: working<br/>hard<br/>today"] {
+            let layout = try Engine.layout(start + body)
+            let activation = try XCTUnwrap(layout.seqActivations.first)
+            let note = try XCTUnwrap(layout.seqNotes.first)
+            XCTAssertLessThanOrEqual(activation.topY, note.y, body)
+            XCTAssertGreaterThanOrEqual(activation.bottomY, note.y + note.height, body)
+        }
+
+        // An activation that starts after the note starts below it, and is never upside down.
+        let layout = try Engine.layout(start + "Note over B: before\nactivate B\nB-->>A: done\ndeactivate B\nNote over B: after\nactivate B")
+        XCTAssertGreaterThanOrEqual(layout.seqActivations[0].topY, layout.seqNotes[0].y + layout.seqNotes[0].height)
+        XCTAssertTrue(layout.seqActivations.allSatisfy { $0.bottomY >= $0.topY })
+    }
+
     func testNotesDoNotOverlapEachOtherOrTheNextMessage() throws {
         let layout = try Engine.layout("""
         sequenceDiagram

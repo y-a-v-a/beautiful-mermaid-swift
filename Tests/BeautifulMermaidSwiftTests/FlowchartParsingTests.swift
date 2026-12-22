@@ -63,6 +63,23 @@ final class FlowchartParsingTests: XCTestCase {
         XCTAssertEqual(try Engine.labels("stateDiagram-v2\ns1 --> s2\ns1 : Idle state")["s1"], "Idle state")
     }
 
+    // MARK: - Styles
+
+    func testColorFunctionsInStyles() throws {
+        let layout = try Engine.layout("""
+        graph TD
+          A --> B
+          style A fill:rgb(255, 0, 0),stroke:#00f
+          classDef soft fill:rgba(0,0,255,0.5),color:#fff
+          class B soft
+          linkStyle 0 stroke:rgb(1, 2, 3),stroke-width:3px
+        """)
+        let nodes = try XCTUnwrap(layout.flowchartNodes)
+        XCTAssertEqual(nodes.first { $0.id == "A" }?.inlineStyle, ["fill": "rgb(255, 0, 0)", "stroke": "#00f"])
+        XCTAssertEqual(nodes.first { $0.id == "B" }?.inlineStyle, ["fill": "rgba(0,0,255,0.5)", "color": "#fff"])
+        XCTAssertEqual(layout.flowchartEdges?.first?.inlineStyle, ["stroke": "rgb(1, 2, 3)", "stroke-width": "3px"])
+    }
+
     // MARK: - Subgraphs
 
     private func subgraphs(_ source: String) throws -> [original_src_types.MermaidSubgraph] {

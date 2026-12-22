@@ -111,11 +111,12 @@ private func _layoutSequenceDiagramEntry(
 
     // Walk the statements in source order. `nextLineY` is where the arrow of the next message goes;
     // `freeY` is where a note goes and `blockEndY` where a block closes, both below whatever was
-    // placed last.
+    // placed last. `currentY` is the end of what was placed last, where an activation starts or ends.
     var nextLineY = actorY + _SEQ.actorHeight + _SEQ.headerGap
     var freeY = actorY + _SEQ.actorHeight + 4
     var blockEndY = nextLineY
     var contentBottom = nextLineY
+    var currentY = actorY + _SEQ.actorHeight
 
     var messages: [PositionedSequenceMessage] = []
     var notes: [PositionedSequenceNote] = []
@@ -205,6 +206,7 @@ private func _layoutSequenceDiagramEntry(
                 endActivation(msg.from, at: nextLineY)
             }
 
+            currentY = nextLineY
             let extent = isSelf ? _SEQ.selfMessageHeight + label.extraHeight / 2 : 0
             freeY = nextLineY + extent + 4
             blockEndY = nextLineY + extent + 20
@@ -222,6 +224,7 @@ private func _layoutSequenceDiagramEntry(
                 )
             }
             let bottom = note.y + note.height
+            currentY = bottom
             freeY = bottom + _SEQ.noteGap
             blockEndY = freeY
             nextLineY = max(nextLineY + note.height + 14, freeY + 20)
@@ -271,16 +274,16 @@ private func _layoutSequenceDiagramEntry(
             contentBottom = max(contentBottom, freeY)
 
         case let .activate(actorId):
-            startActivation(actorId, at: messages.last?.y ?? actorY + _SEQ.actorHeight)
+            startActivation(actorId, at: currentY)
 
         case let .deactivate(actorId):
-            endActivation(actorId, at: messages.last?.y ?? actorY + _SEQ.actorHeight)
+            endActivation(actorId, at: currentY)
         }
     }
 
     for actor in diagram.actors {
         while activationStacks[actor.id]?.isEmpty == false {
-            endActivation(actor.id, at: contentBottom - _SEQ.messageRowHeight / 2)
+            endActivation(actor.id, at: max(contentBottom - _SEQ.messageRowHeight / 2, currentY))
         }
     }
 

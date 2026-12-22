@@ -490,8 +490,7 @@ private func _parseStyleProps(_ propsStr: String) -> [String: String] {
     // Strip trailing semicolons — Mermaid tolerates them (e.g. `stroke:#f00;`)
     let cleaned = propsStr.replacingOccurrences(of: #";[\s]*$"#, with: "", options: .regularExpression)
     var props: [String: String] = [:]
-    for pair in cleaned.split(separator: ",", omittingEmptySubsequences: false) {
-        let item = String(pair)
+    for item in _splitAtTopLevelCommas(cleaned) {
         guard let idx = item.firstIndex(of: ":") else { continue }
         let key = item[..<idx].trimmingCharacters(in: .whitespacesAndNewlines)
         let value = item[item.index(after: idx)...].trimmingCharacters(in: .whitespacesAndNewlines)
@@ -500,6 +499,22 @@ private func _parseStyleProps(_ propsStr: String) -> [String: String] {
         }
     }
     return props
+}
+
+/// Splits at commas, except those between parentheses, as in `rgb(255, 0, 0)`.
+private func _splitAtTopLevelCommas(_ text: String) -> [String] {
+    var parts = [""]
+    var depth = 0
+    for character in text {
+        if character == ",", depth == 0 {
+            parts.append("")
+            continue
+        }
+        if character == "(" { depth += 1 }
+        if character == ")" { depth = max(0, depth - 1) }
+        parts[parts.count - 1].append(character)
+    }
+    return parts
 }
 
 private func _parseEdgeLine(_ line: String, graph: inout _WorkingGraph, subgraphStack: inout [ParsedSubgraph]) {
