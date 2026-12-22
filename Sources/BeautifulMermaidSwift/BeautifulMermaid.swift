@@ -78,7 +78,7 @@ public struct MermaidRenderer {
 }
 
 extension MermaidRenderer {
-    public static let version = "2.0.0"
+    public static let version = "2.0.1"
     public static let supportedDiagramTypes: [DiagramType] = DiagramType.allCases
 
     // MARK: - SVG Output

@@ -4,7 +4,7 @@ import XCTest
 final class LayoutTests: XCTestCase {
 
     func testEdgesThatCrossNestedSubgraphsReachTheirNodes() throws {
-        let layout = try Engine.layout("""
+        try assertEdgesReachTheirEnds("""
         graph TD
           subgraph O [Outer]
             direction LR
@@ -16,17 +16,45 @@ final class LayoutTests: XCTestCase {
           d --> a
           b --> e
         """)
-        let nodes = try XCTUnwrap(layout.flowchartNodes)
-        for edge in try XCTUnwrap(layout.flowchartEdges) {
-            let name = "\(edge.source) --> \(edge.target)"
+    }
+
+    /// An edge between two children of the same subgraph, one of them a subgraph itself, used to be
+    /// drawn offset by the position of the subgraph around them (issue #7).
+    func testEdgesToANeighbouringSubgraphReachIt() throws {
+        let sources = [
+            "flowchart TD\nsubgraph T\n  a --> B\n  subgraph B\n    x1 --> x2\n  end\nend",
+            "flowchart TD\nsubgraph T\n  subgraph B\n    x1 --> x2\n  end\n  a --> B\nend",
+            "flowchart TD\nsubgraph O\n  subgraph T\n    a --> B\n    subgraph B\n      x1 --> x2\n    end\n  end\nend",
+            "flowchart TD\nsubgraph T\n  A --> B\n  subgraph A\n    y1 --> y2\n  end\n  subgraph B\n    x1 --> x2\n  end\nend",
+            "stateDiagram-v2\nstate T {\n  a --> B\n  state B {\n    x1 --> x2\n  }\n}",
+            "stateDiagram-v2\nstate T {\n  state B {\n    x1 --> x2\n  }\n  a --> B\n}",
+        ]
+        for source in sources { try assertEdgesReachTheirEnds(source) }
+    }
+
+    /// Checks that every edge starts and ends on the border of its node or subgraph, and has no diagonal segment.
+    private func assertEdgesReachTheirEnds(_ source: String, file: StaticString = #filePath, line: UInt = #line) throws {
+        let layout = try Engine.layout(source)
+        var boxes: [String: CGRect] = [:]
+        for node in try XCTUnwrap(layout.flowchartNodes, file: file, line: line) {
+            boxes[node.id] = CGRect(x: node.x, y: node.y, width: node.width, height: node.height)
+        }
+        var groups = layout.flowchartGroups ?? []
+        while let group = groups.popLast() {
+            boxes[group.id] = CGRect(x: group.x, y: group.y, width: group.width, height: group.height)
+            groups += group.children
+        }
+        for edge in try XCTUnwrap(layout.flowchartEdges, file: file, line: line) {
+            let name = "\(edge.source) --> \(edge.target) in \(source.debugDescription)"
             for (id, point) in [(edge.source, edge.points.first), (edge.target, edge.points.last)] {
-                let node = try XCTUnwrap(nodes.first { $0.id == id })
-                let border = CGRect(x: node.x, y: node.y, width: node.width, height: node.height).insetBy(dx: -1, dy: -1)
-                let point = try XCTUnwrap(point, name)
-                XCTAssertTrue(border.contains(CGPoint(x: point.x, y: point.y)), "\(name) does not touch \(id)")
+                let box = try XCTUnwrap(boxes[id], name, file: file, line: line)
+                let point = try XCTUnwrap(point, name, file: file, line: line)
+                let outer = box.insetBy(dx: -1, dy: -1), inner = box.insetBy(dx: 1, dy: 1)
+                let touches = outer.contains(CGPoint(x: point.x, y: point.y)) && !inner.contains(CGPoint(x: point.x, y: point.y))
+                XCTAssertTrue(touches, "\(name) does not touch \(id): \(point) vs \(box)", file: file, line: line)
             }
             for (from, to) in zip(edge.points, edge.points.dropFirst()) {
-                XCTAssertTrue(abs(from.x - to.x) < 0.5 || abs(from.y - to.y) < 0.5, "\(name) has a diagonal segment")
+                XCTAssertTrue(abs(from.x - to.x) < 0.5 || abs(from.y - to.y) < 0.5, "\(name) has a diagonal segment", file: file, line: line)
             }
         }
     }
