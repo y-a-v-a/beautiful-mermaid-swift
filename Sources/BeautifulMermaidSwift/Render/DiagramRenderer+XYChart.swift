@@ -256,7 +256,7 @@ extension DiagramRenderer {
         let line = CTLineCreateWithAttributedString(attrString)
         let textBounds = CTLineGetBoundsWithOptions(line, .useOpticalBounds)
         var ascent: CGFloat = 0, descent: CGFloat = 0
-        CTLineGetTypographicBounds(line, &ascent, &descent, nil)
+        _ = CTLineGetTypographicBounds(line, &ascent, &descent, nil)
 
         var drawX: CGFloat
         switch align {
@@ -270,6 +270,8 @@ extension DiagramRenderer {
         let drawY = CGFloat(y) - (ascent - descent) / 2
 
         ctx.saveGState()
+        // Contexts of UIKit can have a flipped text matrix, which is not part of the graphics state.
+        ctx.textMatrix = .identity
         ctx.textPosition = CGPoint(x: drawX, y: drawY)
         CTLineDraw(line, ctx)
         ctx.restoreGState()

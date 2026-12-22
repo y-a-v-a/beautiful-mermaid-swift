@@ -72,11 +72,18 @@ final class ImageRenderingTests: XCTestCase {
     }
 
     func testTextIsUpright() throws {
-        // The bar of a T is wide and at the top.
-        let bitmap = try bitmap("graph TD\nA[T]\nstyle A fill:#ffffff,stroke:#ffffff,color:#ff0000", scale: 8)
-        let text = try XCTUnwrap(bitmap.bounds(where: isReddish))
-        func widthOfRow(_ y: Int) -> Int { (0..<bitmap.width).filter { isReddish(bitmap.pixel($0, y)) }.count }
-        XCTAssertGreaterThan(widthOfRow(Int(text.minY) + 3), 2 * widthOfRow(Int(text.maxY) - 4))
+        let white = BMColor(hex: "#ffffff")
+        let redText = DiagramTheme(
+            background: white, foreground: BMColor(hex: "#ff0000"),
+            line: white, accent: white, muted: white, surface: white, border: white
+        )
+        for source in ["graph TD\nA[T]", "xychart-beta\ntitle \"T\"\nbar [1, 2]"] {
+            // The bar of a T is wide and at the top.
+            let bitmap = try bitmap(source, theme: redText, scale: 8)
+            let text = try XCTUnwrap(bitmap.bounds(where: isReddish), source)
+            func widthOfRow(_ y: Int) -> Int { (0..<bitmap.width).filter { isReddish(bitmap.pixel($0, y)) }.count }
+            XCTAssertGreaterThan(widthOfRow(Int(text.minY) + 3), 2 * widthOfRow(Int(text.maxY) - 4), source)
+        }
     }
 
     func testImageWithSizeUsesTheScale() throws {
