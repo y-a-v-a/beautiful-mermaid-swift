@@ -1238,14 +1238,6 @@ private func _buildElkGraphNoCrossEdges(_ graph: _ParsedGraph) -> _ElkNode {
     let allClaimedNodes = Set(subgraphOwnership.values.flatMap { $0 })
     let nodeById = Dictionary(graph.nodesInOrder.map { ($0.id, $0.node) }, uniquingKeysWith: { _, last in last })
 
-    func _deepestSubgraph(for nodeId: String, in subs: [original_src_types.MermaidSubgraph]) -> String? {
-        for sub in subs {
-            if let deeper = _deepestSubgraph(for: nodeId, in: sub.children) { return deeper }
-            if sub.nodeIds.contains(nodeId) { return sub.id }
-        }
-        return nil
-    }
-
     // Classify edges into: internal (same subgraph), root-level (no subgraph),
     // cross-hierarchy (different subgraph levels). Matching TS edge ordering:
     // root-level edges first, then cross-hierarchy edges.
@@ -1254,8 +1246,10 @@ private func _buildElkGraphNoCrossEdges(_ graph: _ParsedGraph) -> _ElkNode {
     var crossHierarchyEdges: [[String: Any]] = []
     var includedEdgeIndices = Set<Int>()
     for (idx, edge) in graph.edges.enumerated() {
-        let srcSub = _deepestSubgraph(for: edge.source, in: graph.subgraphs)
-        let tgtSub = _deepestSubgraph(for: edge.target, in: graph.subgraphs)
+        // The subgraph each end sits in directly. An end can be a subgraph itself, whose id
+        // is not in any `nodeIds`.
+        let srcSub = _subgraphPath(to: edge.source, in: graph.subgraphs).last
+        let tgtSub = _subgraphPath(to: edge.target, in: graph.subgraphs).last
         var edict: [String: Any] = ["id": "e\(idx)", "sources": [edge.source], "targets": [edge.target]]
         if let label = edge.label, !label.isEmpty {
             let m = original_src_text_metrics.measureMultilineText(label, fontSize: original_src_styles.FONT_SIZES.edgeLabel, fontWeight: original_src_styles.FONT_WEIGHTS.edgeLabel)
