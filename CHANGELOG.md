@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.0.1
+
+### Fixed
+
+- An edge between a node or subgraph and a subgraph next to it, inside the same subgraph, is drawn at its ends. It used to be moved away by the position of the subgraph around them, in flowcharts and state diagrams without a `direction`.
+
 ## 2.0.0
 
 ### Breaking changes
