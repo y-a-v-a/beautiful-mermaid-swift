@@ -13,15 +13,28 @@ final class StaticSVGTests: XCTestCase {
         StaticSVG.resolve(try renderMermaidSVG(source, options))
     }
 
+    /// One diagram of each type.
+    private let sources = [
+        "graph TD\nsubgraph S\nA -->|x| B\nend",
+        "stateDiagram-v2\n[*] --> A\nA --> [*]",
+        "sequenceDiagram\nloop x\nA->>B: hi\nNote over A: n\nend",
+        "classDiagram\nclass A {\n+int x\n}\nA <|-- B : is",
+        "erDiagram\nA ||--o{ B : has\nA {\nint id PK\n}",
+        "xychart-beta\nx-axis [a, b]\nbar [1, 2]\nline [2, 1]",
+    ]
+
+    /// Viewing an SVG used to load its fonts from Google.
+    func testNothingIsLoadedFromAServer() throws {
+        for source in sources {
+            for svg in [try renderMermaidSVG(source, options), try resolved(source)] {
+                let text = svg.replacingOccurrences(of: "http://www.w3.org/2000/svg", with: "")
+                XCTAssertFalse(text.contains("@import"), source)
+                XCTAssertFalse(text.contains("//"), source)
+            }
+        }
+    }
+
     func testEveryPaintIsAPlainColor() throws {
-        let sources = [
-            "graph TD\nsubgraph S\nA -->|x| B\nend",
-            "stateDiagram-v2\n[*] --> A\nA --> [*]",
-            "sequenceDiagram\nloop x\nA->>B: hi\nNote over A: n\nend",
-            "classDiagram\nclass A {\n+int x\n}\nA <|-- B : is",
-            "erDiagram\nA ||--o{ B : has\nA {\nint id PK\n}",
-            "xychart-beta\nx-axis [a, b]\nbar [1, 2]\nline [2, 1]",
-        ]
         let paint = try NSRegularExpression(pattern: #"\s(?:fill|stroke)="([^"]*)""#)
         for source in sources {
             let svg = try resolved(source)

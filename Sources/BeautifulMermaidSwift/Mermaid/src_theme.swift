@@ -252,18 +252,8 @@ open class original_src_theme {
         )
     }
 
+    /// Names the fonts but does not load them, so that viewing a diagram never contacts a server.
     public static func buildStyleBlock(_ font: String, _ hasMonoFont: Bool) -> String {
-        let encodedFont = font.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? font
-
-        var fontImports: [String] = [
-            "@import url('https://fonts.googleapis.com/css2?family=\(encodedFont):wght@400;500;600;700&amp;display=swap');"
-        ]
-        if hasMonoFont {
-            fontImports.append(
-                "@import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&amp;display=swap');"
-            )
-        }
-
         let derivedVars = """
             /* Derived from --bg and --fg (overridable via --line, --accent, etc.) */
             --_text:          var(--fg);
@@ -282,7 +272,6 @@ open class original_src_theme {
 
         var lines: [String] = [
             "<style>",
-            "  \(fontImports.joined(separator: "\n  "))",
             "  text { font-family: '\(font)', system-ui, sans-serif; }",
         ]
         if hasMonoFont {

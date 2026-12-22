@@ -76,10 +76,8 @@ enum StaticSVG {
             let css = rest[tag.upperBound...]
             guard let start = css.firstIndex(of: ">"), let end = css.range(of: "</style>") else { break }
             for rule in withoutComments(css[css.index(after: start)..<end.lowerBound]).split(separator: "}") {
-                // `@import` statements end in a semicolon and stand before the selector.
                 guard let brace = rule.firstIndex(of: "{"),
-                      let selector = rule[..<brace].split(separator: ";", omittingEmptySubsequences: false).last,
-                      selector.trimmingCharacters(in: .whitespacesAndNewlines) == "svg" else { continue }
+                      rule[..<brace].trimmingCharacters(in: .whitespacesAndNewlines) == "svg" else { continue }
                 variables.merge(declarations(in: rule[rule.index(after: brace)...])) { _, new in new }
             }
             rest = rest[end.upperBound...]
