@@ -182,102 +182,64 @@ private func _buildElkGraph(_ graph: _ParsedGraph) -> _ElkNode {
     let allClaimedNodes = Set(subgraphOwnership.values.flatMap { $0 })
     let nodeById = Dictionary(graph.nodesInOrder.map { ($0.id, $0.node) }, uniquingKeysWith: { _, last in last })
 
-    // Determine which subgraph (deepest) contains a node
-    func _deepestSubgraph(for nodeId: String, in subs: [original_src_types.MermaidSubgraph]) -> String? {
-        for sub in subs {
-            if let deeper = _deepestSubgraph(for: nodeId, in: sub.children) {
-                return deeper
-            }
-            if sub.nodeIds.contains(nodeId) {
-                return sub.id
-            }
-        }
-        return nil
-    }
-
-    // Build nodeToSubgraph map (innermost subgraph for each node)
-    var nodeToSubgraph: [String: String] = [:]
-    for entry in graph.nodesInOrder {
-        if let sg = _deepestSubgraph(for: entry.id, in: graph.subgraphs) {
-            nodeToSubgraph[entry.id] = sg
-        }
-    }
-
-    // Classify edges: internal (same subgraph), root (no subgraph), cross-hierarchy
     var edgesBySubgraph: [String: [[String: Any]]] = [:]
-    var rootOnlyEdges: [[String: Any]] = []
-    struct CrossEdge {
-        let idx: Int
-        let edge: original_src_types.MermaidEdge
-        let srcSub: String?
-        let tgtSub: String?
+    var rootEdges: [[String: Any]] = []
+    var crossEdges: [(index: Int, edge: original_src_types.MermaidEdge, source: [String], target: [String])] = []
+
+    func addEdge(_ edge: [String: Any], in subgraph: String?) {
+        if let subgraph {
+            edgesBySubgraph[subgraph, default: []].append(edge)
+        } else {
+            rootEdges.append(edge)
+        }
     }
-    var crossEdges: [CrossEdge] = []
 
     for (idx, edge) in graph.edges.enumerated() {
-        let srcSub = nodeToSubgraph[edge.source]
-        let tgtSub = nodeToSubgraph[edge.target]
-        if let s = srcSub, let t = tgtSub, s == t {
-            // Internal edge — both in same subgraph
-            edgesBySubgraph[s, default: []].append(_edgeDict(idx, edge))
-        } else if srcSub == nil && tgtSub == nil {
-            // Root-level edge — neither in a subgraph
-            rootOnlyEdges.append(_edgeDict(idx, edge))
+        let source = _subgraphPath(to: edge.source, in: graph.subgraphs)
+        let target = _subgraphPath(to: edge.target, in: graph.subgraphs)
+        if source == target {
+            addEdge(_edgeDict(idx, edge), in: source.last)
         } else {
-            // Cross-hierarchy edge — needs port-based routing in SEPARATE mode
-            crossEdges.append(CrossEdge(idx: idx, edge: edge, srcSub: srcSub, tgtSub: tgtSub))
+            crossEdges.append((idx, edge, source, target))
         }
     }
 
-    var rootEdges = rootOnlyEdges
-
-    // Build hierarchical ports for cross-hierarchy edges (SEPARATE mode)
+    // In SEPARATE mode an edge cannot cross a subgraph border. Split it at a port on every border
+    // between the two nodes: segments leading out of the source's subgraphs, one in the innermost
+    // subgraph both nodes share, and segments leading into the target's subgraphs.
     var portsBySubgraph: [String: [([String: Any], [String: Any])]] = [:]
 
-    for ce in crossEdges {
-        let idx = ce.idx
-        if let srcSg = ce.srcSub {
-            let portId = "\(srcSg)_out_\(idx)"
-            let port: [String: Any] = ["id": portId]
-            var internalEdge: [String: Any] = [
-                "id": "e\(idx)_out",
-                "sources": [ce.edge.source],
-                "targets": [portId]
-            ]
-            if let label = ce.edge.label, !label.isEmpty {
-                let m = original_src_text_metrics.measureMultilineText(
-                    label, fontSize: original_src_styles.FONT_SIZES.edgeLabel,
-                    fontWeight: original_src_styles.FONT_WEIGHTS.edgeLabel)
-                internalEdge["labels"] = [["text": label, "width": m.width + 8, "height": m.height + 6, "layoutOptions": ["elk.edgeLabels.inline": "true", "elk.edgeLabels.placement": "CENTER"]] as [String: Any]]
-            }
-            portsBySubgraph[srcSg, default: []].append((port, internalEdge))
+    for (idx, edge, source, target) in crossEdges {
+        let sharedDepth = zip(source, target).prefix { $0 == $1 }.count
+        // The label goes on the first segment.
+        var labels = _edgeDict(idx, edge)["labels"]
+
+        func segment(_ id: String, from: String, to: String) -> [String: Any] {
+            var result: [String: Any] = ["id": id, "sources": [from], "targets": [to]]
+            result["labels"] = labels
+            labels = nil
+            return result
         }
 
-        if let tgtSg = ce.tgtSub {
-            let portId = "\(tgtSg)_in_\(idx)"
-            let port: [String: Any] = ["id": portId]
-            let internalEdge: [String: Any] = [
-                "id": "e\(idx)_in",
-                "sources": [portId],
-                "targets": [ce.edge.target]
-            ]
-            portsBySubgraph[tgtSg, default: []].append((port, internalEdge))
+        var exit = edge.source
+        for (level, subgraph) in source.dropFirst(sharedDepth).reversed().enumerated() {
+            let port = "\(subgraph)_out_\(idx)"
+            let inner = segment("e\(idx)_out\(level)", from: exit, to: port)
+            portsBySubgraph[subgraph, default: []].append((["id": port], inner))
+            exit = port
         }
 
-        let srcId = ce.srcSub.map { "\($0)_out_\(idx)" } ?? ce.edge.source
-        let tgtId = ce.tgtSub.map { "\($0)_in_\(idx)" } ?? ce.edge.target
-        var rootEdge: [String: Any] = [
-            "id": "e\(idx)",
-            "sources": [srcId],
-            "targets": [tgtId]
-        ]
-        if ce.srcSub == nil, let label = ce.edge.label, !label.isEmpty {
-            let m = original_src_text_metrics.measureMultilineText(
-                label, fontSize: original_src_styles.FONT_SIZES.edgeLabel,
-                fontWeight: original_src_styles.FONT_WEIGHTS.edgeLabel)
-            rootEdge["labels"] = [["text": label, "width": m.width + 8, "height": m.height + 6, "layoutOptions": ["elk.edgeLabels.inline": "true", "elk.edgeLabels.placement": "CENTER"]] as [String: Any]]
+        let entrySubgraphs = target.dropFirst(sharedDepth)
+        let entry = entrySubgraphs.first.map { "\($0)_in_\(idx)" } ?? edge.target
+        let shared = sharedDepth > 0 ? source[sharedDepth - 1] : nil
+        addEdge(segment("e\(idx)", from: exit, to: entry), in: shared)
+
+        for (level, subgraph) in entrySubgraphs.reversed().enumerated() {
+            let port = "\(subgraph)_in_\(idx)"
+            let next = level == 0 ? edge.target : "\(target[target.count - level])_in_\(idx)"
+            let inner: [String: Any] = ["id": "e\(idx)_in\(level)", "sources": [port], "targets": [next]]
+            portsBySubgraph[subgraph, default: []].append((["id": port], inner))
         }
-        rootEdges.append(rootEdge)
     }
 
     // Recursive builder for subgraph compound nodes
@@ -333,7 +295,7 @@ private func _buildElkGraph(_ graph: _ParsedGraph) -> _ElkNode {
             opts["elk.direction"] = _mapDirection(dir)
         }
 
-        let subLabel = sub.label ?? sub.id
+        let subLabel = sub.label
         var result: [String: Any] = [
             "id": sub.id,
             "layoutOptions": opts,
@@ -387,6 +349,20 @@ private func _buildElkGraph(_ graph: _ParsedGraph) -> _ElkNode {
         "children": rootChildren,
         "edges": rootEdges
     ]
+}
+
+/// The ids of the subgraphs around a node or subgraph, outermost first.
+private func _subgraphPath(to id: String, in subgraphs: [original_src_types.MermaidSubgraph]) -> [String] {
+    for subgraph in subgraphs where subgraph.id != id {
+        if subgraph.children.contains(where: { $0.id == id }) {
+            return [subgraph.id]
+        }
+        let inner = _subgraphPath(to: id, in: subgraph.children)
+        if !inner.isEmpty || subgraph.nodeIds.contains(id) {
+            return [subgraph.id] + inner
+        }
+    }
+    return []
 }
 
 /// Build a map of subgraph ID -> set of all transitively contained node IDs
@@ -451,15 +427,16 @@ private func _collectAllChildren(
 }
 
 /// Edge segments collected from ELK result, grouped by original edge index.
+/// Incoming and outgoing segments are keyed by level, where 0 is the segment at the node.
 private struct _EdgeSegments {
     var external: [_PositionedPointPayload]?
-    var incoming: [_PositionedPointPayload]?
-    var outgoing: [_PositionedPointPayload]?
+    var incoming: [Int: [_PositionedPointPayload]] = [:]
+    var outgoing: [Int: [_PositionedPointPayload]] = [:]
     var labelPosition: _PositionedPointPayload?
 }
 
 /// Recursively collect edge segments from ELK result.
-/// Parses edge IDs to identify external ("e3"), outgoing ("e3_out"), and incoming ("e3_in") segments.
+/// Parses edge IDs to identify external ("e3"), outgoing ("e3_out0"), and incoming ("e3_in0") segments.
 private func _collectEdgeSegments(
     _ elkNode: [String: Any],
     segments: inout [Int: _EdgeSegments],
@@ -470,20 +447,9 @@ private func _collectEdgeSegments(
         guard let eid = _asString(elkEdge["id"]) else { continue }
 
         // Parse edge ID
-        let isOut = eid.hasSuffix("_out")
-        let isIn = eid.hasSuffix("_in")
-        let isInternal = eid.hasSuffix("_internal")
-        let indexStr: String
-        if isOut {
-            indexStr = String(eid.dropFirst(1).dropLast(4)) // "e3_out" → "3"
-        } else if isIn {
-            indexStr = String(eid.dropFirst(1).dropLast(3)) // "e3_in" → "3"
-        } else if isInternal {
-            indexStr = String(eid.dropFirst(1).dropLast(9)) // "e3_internal" → "3"
-        } else {
-            indexStr = String(eid.dropFirst(1)) // "e3" → "3"
-        }
-        guard let edgeIndex = Int(indexStr) else { continue }
+        let idParts = eid.dropFirst().split(separator: "_", maxSplits: 1)
+        guard let edgeIndex = idParts.first.flatMap({ Int($0) }) else { continue }
+        let segment = idParts.count > 1 ? idParts[1] : ""
 
         // Extract points from sections
         var points: [_PositionedPointPayload] = []
@@ -526,18 +492,10 @@ private func _collectEdgeSegments(
             segments[edgeIndex] = _EdgeSegments()
         }
 
-        if isOut {
-            segments[edgeIndex]?.outgoing = points
-        } else if isIn {
-            segments[edgeIndex]?.incoming = points
-        } else if isInternal {
-            let sources = (elkEdge["sources"] as? [String]) ?? []
-            let src = sources.first ?? ""
-            if src.contains("_in_") || src.contains("_out_") {
-                segments[edgeIndex]?.incoming = points
-            } else {
-                segments[edgeIndex]?.outgoing = points
-            }
+        if segment.hasPrefix("out"), let level = Int(segment.dropFirst(3)) {
+            segments[edgeIndex]?.outgoing[level] = points
+        } else if segment.hasPrefix("in"), let level = Int(segment.dropFirst(2)) {
+            segments[edgeIndex]?.incoming[level] = points
         } else {
             segments[edgeIndex]?.external = points
             if let lp = labelPos {
@@ -697,42 +655,40 @@ private func _alignLayerNodes(
     guard !deltas.isEmpty else { return }
 
     // Adjust edge endpoints to match shifted nodes
+    let axis: WritableKeyPath<_PositionedPointPayload, Double> = isHorizontal ? \.x : \.y
     for i in edges.indices {
         guard edges[i].points.count >= 2 else { continue }
 
         if let srcDelta = deltas[edges[i].source] {
-            if isHorizontal {
-                let oldX = edges[i].points[0].x
-                edges[i].points[0].x += srcDelta
-                if edges[i].points.count > 1 && edges[i].points[1].x == oldX {
-                    edges[i].points[1].x += srcDelta
-                }
-            } else {
-                let oldY = edges[i].points[0].y
-                edges[i].points[0].y += srcDelta
-                if edges[i].points.count > 1 && edges[i].points[1].y == oldY {
-                    edges[i].points[1].y += srcDelta
-                }
-            }
+            edges[i].points = _shiftStart(of: edges[i].points, along: axis, by: srcDelta)
         }
-
         if let tgtDelta = deltas[edges[i].target] {
-            let lastIdx = edges[i].points.count - 1
-            if isHorizontal {
-                let oldX = edges[i].points[lastIdx].x
-                edges[i].points[lastIdx].x += tgtDelta
-                if lastIdx > 0 && edges[i].points[lastIdx - 1].x == oldX {
-                    edges[i].points[lastIdx - 1].x += tgtDelta
-                }
-            } else {
-                let oldY = edges[i].points[lastIdx].y
-                edges[i].points[lastIdx].y += tgtDelta
-                if lastIdx > 0 && edges[i].points[lastIdx - 1].y == oldY {
-                    edges[i].points[lastIdx - 1].y += tgtDelta
-                }
-            }
+            edges[i].points = _shiftStart(of: edges[i].points.reversed(), along: axis, by: tgtDelta).reversed()
         }
     }
+}
+
+/// Moves the first point of an edge, and every point in line with it, so that all segments keep
+/// their direction. A straight edge gets a step halfway, because its other end has to stay in place.
+private func _shiftStart(
+    of points: [_PositionedPointPayload],
+    along axis: WritableKeyPath<_PositionedPointPayload, Double>,
+    by delta: Double
+) -> [_PositionedPointPayload] {
+    var points = points
+    let start = points[0][keyPath: axis]
+    let runEnd = points.firstIndex { abs($0[keyPath: axis] - start) > 0.01 }
+    if runEnd == nil {
+        let middle = _PositionedPointPayload(
+            x: (points[0].x + points[1].x) / 2,
+            y: (points[0].y + points[1].y) / 2
+        )
+        points.insert(contentsOf: [middle, middle], at: 1)
+    }
+    for i in 0..<(runEnd ?? 2) {
+        points[i][keyPath: axis] += delta
+    }
+    return points
 }
 
 /// Bundle fan-out and fan-in edge paths so they share a common trunk segment.
@@ -1004,6 +960,14 @@ private func _resolveEdgeStyle(edgeIndex: Int, graph: _ParsedGraph) -> [String: 
     return result
 }
 
+private func _shiftGroups(_ groups: inout [_PositionedGroupPayload], dx: Double, dy: Double) {
+    for i in groups.indices {
+        groups[i].x += dx
+        groups[i].y += dy
+        _shiftGroups(&groups[i].children, dx: dx, dy: dy)
+    }
+}
+
 private func _extractPositionedGraph(
     _ source: _ParsedGraph,
     _ laidOut: _ElkNode,
@@ -1058,34 +1022,14 @@ private func _extractPositionedGraph(
 
     var edges: [_PositionedEdgePayload] = []
     for (idx, edge) in source.edges.enumerated() {
-        // Combine points from all segments in correct order:
-        // outgoing (source→exit port) + external (exit port→entry port) + incoming (entry port→target)
+        // Combine points from all segments in travel order. Each segment starts at the port where
+        // the previous one ended, so that point is skipped.
         let seg = segmentsByIndex[idx]
+        let outgoing = (seg?.outgoing ?? [:]).sorted { $0.key < $1.key }.map(\.value)
+        let incoming = (seg?.incoming ?? [:]).sorted { $0.key > $1.key }.map(\.value)
         var points: [_PositionedPointPayload] = []
-
-        // First: outgoing internal segment (source node → exit port)
-        if let outgoing = seg?.outgoing, !outgoing.isEmpty {
-            points.append(contentsOf: outgoing)
-        }
-
-        // Second: external segment (exit port → entry port)
-        if let external = seg?.external, !external.isEmpty {
-            if !points.isEmpty {
-                // Skip first point to avoid duplicate at outgoing port
-                points.append(contentsOf: Array(external.dropFirst()))
-            } else {
-                points.append(contentsOf: external)
-            }
-        }
-
-        // Third: incoming internal segment (entry port → target node)
-        if let incoming = seg?.incoming, !incoming.isEmpty {
-            if !points.isEmpty {
-                // Skip first point to avoid duplicate at incoming port
-                points.append(contentsOf: Array(incoming.dropFirst()))
-            } else {
-                points.append(contentsOf: incoming)
-            }
+        for part in outgoing + [seg?.external ?? []] + incoming {
+            points += points.isEmpty ? part[...] : part.dropFirst()
         }
 
         // Label position from ELK, or fall back to path midpoint later
@@ -1161,6 +1105,8 @@ private func _extractPositionedGraph(
     let labelHalfH: Double = 16  // estimated half-height of label pill
     for edge in edges {
         for p in edge.points {
+            minX = min(minX, p.x - arrowMargin)
+            minY = min(minY, p.y - arrowMargin)
             maxX = max(maxX, p.x + arrowMargin + padding)
             maxY = max(maxY, p.y + arrowMargin + padding)
         }
@@ -1172,7 +1118,7 @@ private func _extractPositionedGraph(
         }
     }
 
-    // If any label extends past origin, shift everything right/down
+    // If any label or edge extends past origin, shift everything right/down
     if minX < 0 || minY < 0 {
         let shiftX = minX < 0 ? -minX : 0
         let shiftY = minY < 0 ? -minY : 0
@@ -1191,10 +1137,7 @@ private func _extractPositionedGraph(
                 edges[i].labelPosition = lp
             }
         }
-        for i in groups.indices {
-            groups[i].x += shiftX
-            groups[i].y += shiftY
-        }
+        _shiftGroups(&groups, dx: shiftX, dy: shiftY)
         maxX += shiftX
         maxY += shiftY
     }
@@ -1263,11 +1206,11 @@ private func _layoutGraphSyncWithConfig(
 /// Patch ELK layout options on a built graph with LayoutConfig values.
 private func _applyLayoutConfig(_ config: LayoutConfig, to elkGraph: inout _ElkNode) {
     var opts = (elkGraph["layoutOptions"] as? [String: String]) ?? [:]
-    let p = Int(config.padding)
-    opts["elk.spacing.nodeNode"] = "\(Int(config.nodeSpacing))"
-    opts["elk.layered.spacing.nodeNodeBetweenLayers"] = "\(Int(config.layerSpacing))"
+    let p = config.padding
+    opts["elk.spacing.nodeNode"] = "\(config.nodeSpacing)"
+    opts["elk.layered.spacing.nodeNodeBetweenLayers"] = "\(config.layerSpacing)"
     opts["elk.padding"] = "[top=\(p),left=\(p),bottom=\(p),right=\(p)]"
-    opts["elk.spacing.componentComponent"] = "\(Int(config.componentSpacing))"
+    opts["elk.spacing.componentComponent"] = "\(config.componentSpacing)"
     elkGraph["layoutOptions"] = opts
 }
 
@@ -1375,7 +1318,7 @@ private func _buildElkGraphNoCrossEdges(_ graph: _ParsedGraph) -> _ElkNode {
             opts["elk.direction"] = _mapDirection(dir)
         }
 
-        let subLabel = sub.label ?? sub.id
+        let subLabel = sub.label
         var result: [String: Any] = [
             "id": sub.id,
             "layoutOptions": opts,
@@ -1526,15 +1469,6 @@ private func _layoutGraphWithDiagnosticsSyncFromLayoutEngine(
     _ options: RenderOptions
 ) throws -> PositionedGraph {
     try _layoutGraphSyncFromLayoutEngine(graph, options)
-}
-
-private func _convertToElkFormat(
-    _ graph: MermaidGraph,
-    _ options: RenderOptions
-) throws {
-    _ = graph
-    _ = options
-    // Intentionally a no-op adapter until full layout-engine parity lands.
 }
 
 open class original_src_layout {

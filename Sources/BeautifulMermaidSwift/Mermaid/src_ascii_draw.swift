@@ -443,7 +443,7 @@ private func drawArrowHead(
 private func drawCorners(_ graph: AsciiGraph, _ path: [GridCoord]) -> Canvas {
     var canvas = copyCanvas(graph.canvas)
 
-    for idx in 1..<(path.count - 1) {
+    for idx in path.indices.dropFirst().dropLast() {
         let coord = path[idx]
         let dc = _gridToDrawingCoord(graph, coord)
         let prevDir = determineDirection(from: path[idx - 1], to: coord)
@@ -640,7 +640,7 @@ private func drawBundledEdgeSegment(
 
     // Corners at path bends
     var cornersCanvas = copyCanvas(graph.canvas)
-    for idx in 1..<(pathToJunction.count - 1) {
+    for idx in pathToJunction.indices.dropFirst().dropLast() {
         let coord = pathToJunction[idx]
         let dc = _gridToDrawingCoord(graph, coord)
         let prevDir = determineDirection(from: pathToJunction[idx - 1], to: coord)
@@ -718,7 +718,7 @@ private func drawBundleSharedPath(_ graph: AsciiGraph, _ bundle: EdgeBundle) -> 
         }
     }
 
-    for idx in 1..<(bundle.sharedPath.count - 1) {
+    for idx in bundle.sharedPath.indices.dropFirst().dropLast() {
         let coord = bundle.sharedPath[idx]
         let dc = _gridToDrawingCoord(graph, coord)
         let prevDir = determineDirection(from: bundle.sharedPath[idx - 1], to: coord)
