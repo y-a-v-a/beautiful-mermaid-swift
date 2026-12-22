@@ -91,7 +91,7 @@ final class BeautifulMermaidSwiftTests: XCTestCase {
         XCTAssertGreaterThan(nodeA.y, nodeC.y, "In graph BT, source A should be below target C (higher y)")
     }
 
-    func testFlow14NestedSubgraphDebug() throws {
+    func testFlow14NestedSubgraphs() throws {
         let source = """
         graph TD
           subgraph Cloud
@@ -106,45 +106,26 @@ final class BeautifulMermaidSwiftTests: XCTestCase {
           E --> C
         """
         let pos = try MermaidRenderer.layout(source)
-        let nodes = pos.flowchartNodes!
-        let edges = pos.flowchartEdges!
-        let groups = pos.flowchartGroups!
-        print("=== FLOW-14 DEBUG ===")
-        print("  graphSize: \(pos.width) x \(pos.height)")
-        for n in nodes { print("  Node \(n.id)(\(n.label)): x=\(n.x) y=\(n.y) w=\(n.width) h=\(n.height)") }
-        for e in edges { print("  Edge \(e.source)->\(e.target) pts=\(e.points.map { "(\(Int($0.x)),\(Int($0.y)))" })") }
-        func printGroups(_ gs: [_PositionedGroupPayload], indent: String = "  ") {
-            for g in gs {
-                print("\(indent)Group \(g.id)(\(g.label)): x=\(g.x) y=\(g.y) w=\(g.width) h=\(g.height)")
-                printGroups(g.children, indent: indent + "  ")
-            }
+        let cloud = try XCTUnwrap(pos.flowchartGroups?.first)
+        XCTAssertEqual(cloud.children.map(\.label), ["US East Region", "US West Region"])
+
+        func rect(_ group: PositionedGroup) -> CGRect {
+            CGRect(x: group.x, y: group.y, width: group.width, height: group.height)
         }
-        printGroups(groups)
+        for region in cloud.children {
+            XCTAssertTrue(rect(cloud).contains(rect(region)), "\(region.label) sticks out of its parent")
+        }
+        XCTAssertFalse(rect(cloud.children[0]).intersects(rect(cloud.children[1])))
     }
 
-    func testFlow6PortOrderDebug() throws {
-        // Test as graph TD (has GraphTransformer rotation)
-        let sourceTD = "graph TD\n  A[Source] -->|solid| B[Target 1]\n  A -.->|dotted| C[Target 2]\n  A ==>|thick| D[Target 3]"
-        let posTD = try MermaidRenderer.layout(sourceTD)
-        let nodesTD = posTD.flowchartNodes!
-        let edgesTD = posTD.flowchartEdges!
-        print("=== FLOW-6 TD ===")
-        for n in nodesTD { print("  Node \(n.label): x=\(n.x) y=\(n.y) w=\(n.width) h=\(n.height)") }
-        for e in edgesTD {
-            let lp = e.labelPosition.map { "(\($0.x),\($0.y))" } ?? "nil"
-            print("  Edge \(e.source)->\(e.target) label=\(e.label ?? "nil") labelPos=\(lp) pts=\(e.points.map { "(\(Int($0.x)),\(Int($0.y)))" })")
-        }
-
-        // Test as graph LR (no rotation)
-        let sourceLR = "graph LR\n  A[Source] -->|solid| B[Target 1]\n  A -.->|dotted| C[Target 2]\n  A ==>|thick| D[Target 3]"
-        let posLR = try MermaidRenderer.layout(sourceLR)
-        let nodesLR = posLR.flowchartNodes!
-        let edgesLR = posLR.flowchartEdges!
-        print("=== FLOW-6 LR ===")
-        for n in nodesLR { print("  Node \(n.label): x=\(n.x) y=\(n.y)") }
-        for e in edgesLR {
-            let lp = e.labelPosition.map { "(\($0.x),\($0.y))" } ?? "nil"
-            print("  Edge \(e.source)->\(e.target) label=\(e.label ?? "nil") labelPos=\(lp) pts=\(e.points.map { "(\(Int($0.x)),\(Int($0.y)))" })")
+    /// The targets are in the order in which the edges are written, in both directions.
+    func testFlow6TargetOrder() throws {
+        for direction in ["TD", "LR"] {
+            let pos = try MermaidRenderer.layout("graph \(direction)\n  A[Source] -->|solid| B[Target 1]\n  A -.->|dotted| C[Target 2]\n  A ==>|thick| D[Target 3]")
+            let nodes = try XCTUnwrap(pos.flowchartNodes).filter { $0.id != "A" }
+            let sorted = nodes.sorted { direction == "TD" ? $0.x < $1.x : $0.y < $1.y }
+            XCTAssertEqual(sorted.map(\.id), ["B", "C", "D"], direction)
+            XCTAssertTrue(try XCTUnwrap(pos.flowchartEdges).allSatisfy { $0.labelPosition != nil }, direction)
         }
     }
 }

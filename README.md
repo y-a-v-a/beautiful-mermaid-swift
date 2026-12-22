@@ -6,7 +6,7 @@
 
 A native Swift implementation of [beautiful-mermaid](https://github.com/lukilabs/beautiful-mermaid), powered by the [ELK](https://www.eclipse.org/elk/) layout engine.
 
-[![Swift 5.9+](https://img.shields.io/badge/Swift-5.9+-orange.svg)](https://swift.org)
+[![Swift 5.10+](https://img.shields.io/badge/Swift-5.10+-orange.svg)](https://swift.org)
 [![Platforms](https://img.shields.io/badge/Platforms-iOS%20|%20macOS%20|%20visionOS-blue.svg)](https://developer.apple.com)
 [![SPM Compatible](https://img.shields.io/badge/SPM-Compatible-brightgreen.svg)](https://swift.org/package-manager/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
@@ -77,7 +77,7 @@ let ascii = try MermaidRenderer.renderASCII(source: mermaidCode, theme: .zincDar
 
 ### SwiftUI
 
-Use the built-in `MermaidDiagramView`:
+Use the built-in `MermaidDiagramView` (iOS 16, Mac Catalyst 16, macOS 13 or visionOS 1 and later):
 
 ```swift
 import SwiftUI
@@ -137,8 +137,8 @@ At minimum, you only need **two colors**:
 
 ```swift
 let theme = DiagramTheme(
-    background: "#1a1b26",  // Background color
-    foreground: "#c0caf5"   // Text/line color
+    background: BMColor(hex: "#1a1b26"),  // Background color
+    foreground: BMColor(hex: "#c0caf5")   // Text/line color
 )
 ```
 
@@ -150,15 +150,17 @@ For more control, add optional accent colors:
 
 ```swift
 let theme = DiagramTheme(
-    background: "#1a1b26",
-    foreground: "#c0caf5",
-    line: "#565f89",        // Edge lines
-    accent: "#7aa2f7",      // Highlighted elements
-    muted: "#414868",       // De-emphasized elements
-    surface: "#24283b",     // Node backgrounds
-    border: "#414868"       // Node borders
+    background: BMColor(hex: "#1a1b26"),
+    foreground: BMColor(hex: "#c0caf5"),
+    line: BMColor(hex: "#565f89"),        // Edge lines
+    accent: BMColor(hex: "#7aa2f7"),      // Highlighted elements
+    muted: BMColor(hex: "#414868"),       // De-emphasized elements
+    surface: BMColor(hex: "#24283b"),     // Node backgrounds
+    border: BMColor(hex: "#414868")       // Node borders
 )
 ```
+
+`BMColor` is `UIColor` on iOS, Mac Catalyst and visionOS, and `NSColor` on macOS, so any color of those types works too.
 
 ### VS Code / Shiki Theme Import
 
@@ -667,7 +669,7 @@ Specify direction in your Mermaid code:
 
 ## Requirements
 
-- Swift 5.9+
+- Swift 5.10+
 - iOS 15+ / macOS 12+ / Mac Catalyst 15+ / visionOS 1.0+
 
 ## License
