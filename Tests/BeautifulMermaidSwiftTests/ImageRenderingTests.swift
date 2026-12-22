@@ -20,7 +20,7 @@ final class ImageRenderingTests: XCTestCase {
     }
 
     /// The pixels of an image, with the first row at the top.
-    private struct Bitmap {
+    private struct Bitmap: Equatable {
         let width: Int
         let height: Int
         private let bytes: [UInt8]
@@ -128,6 +128,22 @@ final class ImageRenderingTests: XCTestCase {
         XCTAssertEqual(image.size, CGSize(width: 100, height: 50))
         XCTAssertEqual(image.cgImage?.width, 300)
         XCTAssertEqual(image.cgImage?.height, 150)
+    }
+
+    /// `MermaidLayer` used to multiply the size in points by the scale as well.
+    func testLayerDrawsTheSameImageAsTheRenderer() throws {
+        let source = "graph TD\nA --> B"
+        let layer = MermaidLayer()
+        layer.theme = whiteTheme
+        layer.source = source
+        for scale in [1, 2, 3] as [CGFloat] {
+            let image = try XCTUnwrap(layer.renderImage(scale: scale))
+            // UIKit rounds the size up to whole pixels.
+            XCTAssertEqual(image.size.width, layer.diagramBounds.width, accuracy: 1, "\(scale)")
+            XCTAssertEqual(image.size.height, layer.diagramBounds.height, accuracy: 1, "\(scale)")
+            let pixels = try Bitmap(XCTUnwrap(image.cgImage))
+            XCTAssertTrue(try pixels == bitmap(source, scale: scale), "\(scale)")
+        }
     }
 
     func testSizeThatCannotBeDrawnGivesNoImage() throws {

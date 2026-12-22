@@ -117,9 +117,9 @@ public final class MermaidImageRenderer {
     }
     #endif
 
-    // MARK: - Private
+    // MARK: - Drawing
 
-    private func _renderPrepared(_ prepared: PreparedDiagram, scale: CGFloat) -> BMImage? {
+    func _renderPrepared(_ prepared: PreparedDiagram, scale: CGFloat) -> BMImage? {
         _renderBitmap(size: prepared.bounds.size, scale: scale) { context in
             context.translateBy(x: -prepared.bounds.minX, y: -prepared.bounds.minY)
             prepared.render(context, prepared.bounds)
