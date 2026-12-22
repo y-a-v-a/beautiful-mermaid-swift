@@ -83,9 +83,10 @@ private func renderActor(_ actor: PositionedSequenceActor) -> String {
     )
 
     if type == "actor" {
-        let s = (height / 24) * 0.9
+        // The label goes below the icon, inside the actor's box.
+        let s = (height - 16) / 24
         let tx = x - 12 * s
-        let ty = y + (height - 24 * s) / 2
+        let ty = y
         let sw = original_src_styles.STROKE_WIDTHS.outerBox / s
         let iconStroke = "var(--_line)"
 
@@ -101,7 +102,7 @@ private func renderActor(_ actor: PositionedSequenceActor) -> String {
             "  " + original_src_multiline_utils.renderMultilineText(
                 label,
                 cx: x,
-                cy: y + height + 14,
+                cy: y + height - 8,
                 fontSize: original_src_styles.FONT_SIZES.nodeLabel,
                 attrs: "font-size=\"\(original_src_styles.FONT_SIZES.nodeLabel)\" text-anchor=\"middle\" font-weight=\"\(original_src_styles.FONT_WEIGHTS.nodeLabel)\" fill=\"var(--_text)\""
             )
@@ -132,6 +133,12 @@ private func renderLifeline(_ lifeline: SequenceLifeline) -> String {
 
 private func renderActivation(_ activation: SequenceActivation) -> String {
     "<rect class=\"activation\" data-actor=\"\(escapeAttr(activation.actorId))\" x=\"\(activation.x)\" y=\"\(activation.topY)\" width=\"\(activation.width)\" height=\"\(activation.bottomY - activation.topY)\" fill=\"var(--_node-fill)\" stroke=\"var(--_node-stroke)\" stroke-width=\"\(original_src_styles.STROKE_WIDTHS.innerBox)\" />"
+}
+
+/// A label of several lines grows upward, away from the arrow below it.
+private func extraLineHeight(_ label: String) -> Double {
+    Double(label.components(separatedBy: "\n").count - 1)
+        * original_src_styles.FONT_SIZES.edgeLabel * original_src_text_metrics.LINE_HEIGHT_RATIO
 }
 
 private func renderMessage(_ msg: PositionedSequenceMessage) -> String {
@@ -168,7 +175,7 @@ private func renderMessage(_ msg: PositionedSequenceMessage) -> String {
             "  " + original_src_multiline_utils.renderMultilineText(
                 msg.label,
                 cx: midX,
-                cy: msg.y - 6,
+                cy: msg.y - 6 - extraLineHeight(msg.label) / 2,
                 fontSize: original_src_styles.FONT_SIZES.edgeLabel,
                 attrs: "font-size=\"\(original_src_styles.FONT_SIZES.edgeLabel)\" text-anchor=\"middle\" font-weight=\"\(original_src_styles.FONT_WEIGHTS.edgeLabel)\" fill=\"var(--_text-muted)\""
             )

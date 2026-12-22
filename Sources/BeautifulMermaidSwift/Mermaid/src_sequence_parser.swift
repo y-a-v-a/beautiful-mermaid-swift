@@ -7,6 +7,18 @@ public struct SequenceDiagram: Sendable {
     public var messages: [SequenceMessage]
     public var blocks: [SequenceBlock]
     public var notes: [SequenceNote]
+    /// What the source says, in order. The indices refer to the arrays above.
+    public var statements: [SequenceStatement] = []
+}
+
+public enum SequenceStatement: Sendable, Equatable {
+    case message(Int)
+    case note(Int)
+    case blockStart(Int)
+    case blockDivider(block: Int, divider: Int)
+    case blockEnd(Int)
+    case activate(String)
+    case deactivate(String)
 }
 
 public struct SequenceActor: Sendable {
@@ -133,6 +145,8 @@ private struct _OpenBlock {
     var type: String
     var label: String
     var startIndex: Int
+    /// Blocks are numbered in the order they open, but stored in the order they close.
+    var number: Int
     var dividers: [SequenceBlockDivider]
 }
 
@@ -152,6 +166,8 @@ private func _parseSequenceDiagramEntry(_ lines: [String]) throws -> SequenceDia
     var diagram = SequenceDiagram(actors: [], messages: [], blocks: [], notes: [])
     var actorIds = Set<String>()
     var blockStack: [_OpenBlock] = []
+    var blockCount = 0
+    var blockIndexByNumber: [Int: Int] = [:]
 
     if lines.count <= 1 {
         return diagram
@@ -163,13 +179,16 @@ private func _parseSequenceDiagramEntry(_ lines: [String]) throws -> SequenceDia
             continue
         }
 
-        if let m = _match(#"^(participant|actor)\s+(\S+?)(?:\s+as\s+(.+))?$"#, line) {
+        if let m = _match(#"^(participant|actor)\s+(.+?)(?:\s+as\s+(.+))?$"#, line) {
             let type = m[1].lowercased()
             let id = m[2]
-            let label = _normalizeBrTags((m.count > 3 ? m[3] : "").isEmpty ? id : m[3])
-            if !actorIds.contains(id) {
-                actorIds.insert(id)
-                diagram.actors.append(SequenceActor(id: id, label: label, type: type))
+            let label = _brTagsToNewlines((m.count > 3 ? m[3] : "").isEmpty ? id : m[3])
+            let actor = SequenceActor(id: id, label: label, type: type)
+            if actorIds.insert(id).inserted {
+                diagram.actors.append(actor)
+            } else if let index = diagram.actors.firstIndex(where: { $0.id == id }) {
+                // Declared after a message already used it.
+                diagram.actors[index] = actor
             }
             continue
         }
@@ -182,6 +201,7 @@ private func _parseSequenceDiagramEntry(_ lines: [String]) throws -> SequenceDia
                 _ensureActor(&diagram, &actorIds, id)
             }
             let pos: String = positionRaw == "left of" ? "left" : (positionRaw == "right of" ? "right" : "over")
+            diagram.statements.append(.note(diagram.notes.count))
             diagram.notes.append(
                 SequenceNote(
                     actorIds: actorTokens,
@@ -193,62 +213,101 @@ private func _parseSequenceDiagramEntry(_ lines: [String]) throws -> SequenceDia
             continue
         }
 
-        if let m = _match(#"^(loop|alt|opt|par|critical|break|rect)\s*(.*)$"#, line) {
-            blockStack.append(
-                _OpenBlock(
-                    type: m[1],
-                    label: _normalizeBrTags(m[2].trimmingCharacters(in: .whitespacesAndNewlines)),
-                    startIndex: diagram.messages.count,
-                    dividers: []
-                )
-            )
+        if let m = _match(#"^(activate|deactivate)\s+([^:]+)$"#, line) {
+            _ensureActor(&diagram, &actorIds, m[2])
+            diagram.statements.append(m[1] == "activate" ? .activate(m[2]) : .deactivate(m[2]))
             continue
         }
 
-        if let m = _match(#"^(else|and)\s*(.*)$"#, line), !blockStack.isEmpty {
-            _ = m[1]
+        // The keyword must be a whole word: `optimizer->>B: go` is a message.
+        if let m = _match(#"^(loop|alt|opt|par|critical|break|rect)(?:\s+(.*))?$"#, line), _parseSequenceMessage(line) == nil {
+            diagram.statements.append(.blockStart(blockCount))
+            blockStack.append(
+                _OpenBlock(
+                    type: m[1],
+                    label: _brTagsToNewlines(m[2].trimmingCharacters(in: .whitespacesAndNewlines)),
+                    startIndex: diagram.messages.count,
+                    number: blockCount,
+                    dividers: []
+                )
+            )
+            blockCount += 1
+            continue
+        }
+
+        if let m = _match(#"^(else|and|option)(?:\s+(.*))?$"#, line), !blockStack.isEmpty, _parseSequenceMessage(line) == nil {
+            let block = blockStack[blockStack.count - 1]
+            diagram.statements.append(.blockDivider(block: block.number, divider: block.dividers.count))
             blockStack[blockStack.count - 1].dividers.append(
                 SequenceBlockDivider(
                     index: diagram.messages.count,
-                    label: _normalizeBrTags(m[2].trimmingCharacters(in: .whitespacesAndNewlines))
+                    label: _brTagsToNewlines(m[2].trimmingCharacters(in: .whitespacesAndNewlines))
                 )
             )
             continue
         }
 
         if line == "end", !blockStack.isEmpty {
-            let completed = blockStack.removeLast()
-            diagram.blocks.append(
-                SequenceBlock(
-                    type: completed.type,
-                    label: completed.label,
-                    startIndex: completed.startIndex,
-                    endIndex: max(diagram.messages.count - 1, completed.startIndex),
-                    dividers: completed.dividers
-                )
-            )
+            _closeBlock(&diagram, &blockStack, &blockIndexByNumber)
             continue
         }
 
         if let msg = _parseSequenceMessage(line) {
             _ensureActor(&diagram, &actorIds, msg.from)
             _ensureActor(&diagram, &actorIds, msg.to)
+            diagram.statements.append(.message(diagram.messages.count))
             diagram.messages.append(msg)
             continue
+        }
+    }
+
+    // A missing `end` should not make the block disappear.
+    while !blockStack.isEmpty {
+        _closeBlock(&diagram, &blockStack, &blockIndexByNumber)
+    }
+
+    diagram.statements = diagram.statements.map { statement in
+        switch statement {
+        case let .blockStart(number):
+            return .blockStart(blockIndexByNumber[number] ?? number)
+        case let .blockDivider(number, divider):
+            return .blockDivider(block: blockIndexByNumber[number] ?? number, divider: divider)
+        case let .blockEnd(number):
+            return .blockEnd(blockIndexByNumber[number] ?? number)
+        case .message, .note, .activate, .deactivate:
+            return statement
         }
     }
 
     return diagram
 }
 
+private func _closeBlock(
+    _ diagram: inout SequenceDiagram,
+    _ blockStack: inout [_OpenBlock],
+    _ indexByNumber: inout [Int: Int]
+) {
+    let completed = blockStack.removeLast()
+    diagram.statements.append(.blockEnd(completed.number))
+    indexByNumber[completed.number] = diagram.blocks.count
+    diagram.blocks.append(
+        SequenceBlock(
+            type: completed.type,
+            label: completed.label,
+            startIndex: completed.startIndex,
+            endIndex: max(diagram.messages.count - 1, completed.startIndex),
+            dividers: completed.dividers
+        )
+    )
+}
+
 private func _parseSequenceMessage(_ line: String) -> SequenceMessage? {
-    if let m = _match(#"^(\S+?)\s*(--?>?>|--?[)x]|--?>>|--?>)\s*([+-]?)(\S+?)\s*:\s*(.+)$"#, line) {
-        return _buildMessage(from: m[1], arrow: m[2], activation: m[3], to: m[4], label: m[5])
+    // Actor names may contain spaces and hyphens. Excluding `>` from the target keeps the
+    // `-x` in `api-xray->>B` from being taken for the arrow.
+    guard let m = _match(#"^([^:]+?)\s*(--?>>|--?>|--?[)x])\s*([+-]?)\s*([^\s:>][^:>]*?)\s*:\s*(.*)$"#, line) else {
+        return nil
     }
-    if let m = _match(#"^(\S+?)\s*(->>|-->>|-\)|--\)|-x|--x|->|-->)\s*([+-]?)(\S+?)\s*:\s*(.+)$"#, line) {
-        return _buildMessage(from: m[1], arrow: m[2], activation: m[3], to: m[4], label: m[5])
-    }
-    return nil
+    return _buildMessage(from: m[1], arrow: m[2], activation: m[3], to: m[4], label: m[5])
 }
 
 private func _buildMessage(from: String, arrow: String, activation: String, to: String, label: String) -> SequenceMessage {
@@ -257,7 +316,7 @@ private func _buildMessage(from: String, arrow: String, activation: String, to: 
     return SequenceMessage(
         from: from,
         to: to,
-        label: _normalizeBrTags(label.trimmingCharacters(in: .whitespacesAndNewlines)),
+        label: _brTagsToNewlines(label.trimmingCharacters(in: .whitespacesAndNewlines)),
         lineStyle: lineStyle,
         arrowHead: arrowHead,
         activate: activation == "+",
@@ -271,10 +330,6 @@ private func _ensureActor(_ diagram: inout SequenceDiagram, _ actorIds: inout Se
     }
     actorIds.insert(id)
     diagram.actors.append(SequenceActor(id: id, label: id, type: "participant"))
-}
-
-private func _normalizeBrTags(_ text: String) -> String {
-    text.replacingOccurrences(of: #"<br\s*/?>"#, with: "<br>", options: [.regularExpression, .caseInsensitive])
 }
 
 private func _brTagsToNewlines(_ text: String) -> String {

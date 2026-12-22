@@ -19,6 +19,18 @@ private enum _SEQ {
     static let noteWidth: Double = 120
     static let notePadding: Double = 8
     static let noteGap: Double = 10
+    static let nestedBlockInset: Double = 8
+    static let messageLabelPadX: Double = 12
+    static let selfMessageLoopWidth: Double = 30
+}
+
+private func _measure(_ text: String, _ fontSize: Double, _ fontWeight: Int) -> (width: Double, extraHeight: Double) {
+    let metrics = original_src_text_metrics.measureMultilineText(text, fontSize: fontSize, fontWeight: fontWeight)
+    return (metrics.width, Double(metrics.lines.count - 1) * metrics.lineHeight)
+}
+
+private func _measureLabel(_ text: String) -> (width: Double, extraHeight: Double) {
+    _measure(text, original_src_styles.FONT_SIZES.edgeLabel, original_src_styles.FONT_WEIGHTS.edgeLabel)
 }
 
 public func layoutSequenceDiagram(
@@ -48,27 +60,40 @@ private func _layoutSequenceDiagramEntry(
     }
 
     let actorWidths = diagram.actors.map { actor in
-        let textW = original_src_styles.estimateTextWidth(
+        let label = _measure(
             actor.label,
             original_src_styles.FONT_SIZES.nodeLabel,
             original_src_styles.FONT_WEIGHTS.nodeLabel
         )
-        return max(textW + _SEQ.actorPadX * 2, 80)
+        return max(label.width + _SEQ.actorPadX * 2, 80)
+    }
+
+    var actorIndex: [String: Int] = [:]
+    for i in 0..<diagram.actors.count {
+        actorIndex[diagram.actors[i].id] = i
+    }
+
+    // actorGaps[i] is the distance between the lifelines of actors i and i + 1.
+    var actorGaps = zip(actorWidths, actorWidths.dropFirst()).map { left, right in
+        max(_SEQ.actorGap, (left + right) / 2 + 40)
+    }
+    for msg in diagram.messages {
+        guard let from = actorIndex[msg.from], let to = actorIndex[msg.to], from != to else { continue }
+        let spanned = min(from, to)..<max(from, to)
+        let missing = _measureLabel(msg.label).width + _SEQ.messageLabelPadX * 2 - actorGaps[spanned].reduce(0, +)
+        guard missing > 0 else { continue }
+        for i in spanned {
+            actorGaps[i] += missing / Double(spanned.count)
+        }
     }
 
     var actorCenterX: [Double] = []
     var currentX = _SEQ.padding + actorWidths[0] / 2
     for i in 0..<diagram.actors.count {
         if i > 0 {
-            let minGap = max(_SEQ.actorGap, (actorWidths[i - 1] + actorWidths[i]) / 2 + 40)
-            currentX += minGap
+            currentX += actorGaps[i - 1]
         }
         actorCenterX.append(currentX)
-    }
-
-    var actorIndex: [String: Int] = [:]
-    for i in 0..<diagram.actors.count {
-        actorIndex[diagram.actors[i].id] = i
     }
 
     let actorY = _SEQ.padding
@@ -84,224 +109,200 @@ private func _layoutSequenceDiagramEntry(
         )
     }
 
-    var messageY = actorY + _SEQ.actorHeight + _SEQ.headerGap
+    // Walk the statements in source order. `nextLineY` is where the arrow of the next message goes;
+    // `freeY` is where a note goes and `blockEndY` where a block closes, both below whatever was
+    // placed last.
+    var nextLineY = actorY + _SEQ.actorHeight + _SEQ.headerGap
+    var freeY = actorY + _SEQ.actorHeight + 4
+    var blockEndY = nextLineY
+    var contentBottom = nextLineY
+
     var messages: [PositionedSequenceMessage] = []
-
-    var extraSpaceBefore: [Int: Double] = [:]
-    for block in diagram.blocks {
-        extraSpaceBefore[block.startIndex] = max(extraSpaceBefore[block.startIndex] ?? 0, _SEQ.blockHeaderExtra)
-        for div in block.dividers {
-            extraSpaceBefore[div.index] = max(extraSpaceBefore[div.index] ?? 0, _SEQ.dividerExtra)
-        }
-    }
-
-    var activationStacks: [String: [(startY: Double, depth: Int)]] = [:]
+    var notes: [PositionedSequenceNote] = []
     var activations: [SequenceActivation] = []
+    var activationStacks: [String: [(startY: Double, depth: Int)]] = [:]
     let nestingOffset = 4.0
 
-    for msgIdx in 0..<diagram.messages.count {
-        let msg = diagram.messages[msgIdx]
-        let fromIdx = actorIndex[msg.from] ?? 0
-        let toIdx = actorIndex[msg.to] ?? 0
-        let isSelfMsg = msg.from == msg.to
+    var openBlocks: [Int] = []
+    var blockFrames: [Int: _BlockFrame] = [:]
+    var lastDivider: (block: Int, divider: Int)?
 
-        let extra = extraSpaceBefore[msgIdx] ?? 0
-        if extra > 0 {
-            messageY += extra
-        }
+    func startActivation(_ actorId: String, at y: Double) {
+        let depth = activationStacks[actorId]?.count ?? 0
+        activationStacks[actorId, default: []].append((startY: y, depth: depth))
+    }
 
-        // Push messageY down if a note sits between the previous message and this one
-        for note in diagram.notes where note.afterIndex == msgIdx - 1 {
-            let noteLines = note.text.components(separatedBy: "\n")
-            let nonEmpty = noteLines.isEmpty ? [""] : noteLines
-            let lineCount = Double(max(1, nonEmpty.count))
-            let lineHeight = ceil(original_src_styles.FONT_SIZES.edgeLabel)
-            let lineSpacing: Double = 4
-            let noteH = lineCount * lineHeight + max(0, lineCount - 1) * lineSpacing + _SEQ.notePadding * 2
-            let noteBottom = messageY + 4 + noteH
-            let requiredY = noteBottom + _SEQ.noteGap
-            messageY = max(messageY, requiredY)
-        }
+    func endActivation(_ actorId: String, at y: Double) {
+        guard let start = activationStacks[actorId]?.popLast() else { return }
+        activations.append(
+            SequenceActivation(
+                actorId: actorId,
+                x: actorCenterX[actorIndex[actorId] ?? 0] - _SEQ.activationWidth / 2 + Double(start.depth) * nestingOffset,
+                topY: start.startY,
+                bottomY: y,
+                width: _SEQ.activationWidth
+            )
+        )
+    }
 
-        let x1 = actorCenterX[fromIdx]
-        let x2 = actorCenterX[toIdx]
+    for statement in diagram.statements {
+        let precedingDivider = lastDivider
+        lastDivider = nil
 
-        messages.append(
-            PositionedSequenceMessage(
+        switch statement {
+        case let .message(index):
+            guard index < diagram.messages.count else { continue }
+            let msg = diagram.messages[index]
+            let fromIdx = actorIndex[msg.from] ?? 0
+            let toIdx = actorIndex[msg.to] ?? 0
+            let isSelf = msg.from == msg.to
+            let label = _measureLabel(msg.label)
+
+            // Labels sit above the arrow, or beside the loop of a message to self.
+            nextLineY += isSelf ? label.extraHeight / 2 : label.extraHeight
+
+            let message = PositionedSequenceMessage(
                 from: msg.from,
                 to: msg.to,
                 label: msg.label,
                 lineStyle: msg.lineStyle,
                 arrowHead: msg.arrowHead,
-                x1: x1,
-                x2: x2,
-                y: messageY,
-                isSelf: isSelfMsg
+                x1: actorCenterX[fromIdx],
+                x2: actorCenterX[toIdx],
+                y: nextLineY,
+                isSelf: isSelf
             )
-        )
+            messages.append(message)
 
-        if msg.activate {
-            var stack = activationStacks[msg.to] ?? []
-            let depth = stack.count
-            stack.append((startY: messageY, depth: depth))
-            activationStacks[msg.to] = stack
-        }
-
-        if msg.deactivate {
-            var stack = activationStacks[msg.from] ?? []
-            if !stack.isEmpty {
-                let top = stack.removeLast()
-                activationStacks[msg.from] = stack
-
-                let idx = actorIndex[msg.from] ?? 0
-                let xOffset = Double(top.depth) * nestingOffset
-                activations.append(
-                    SequenceActivation(
-                        actorId: msg.from,
-                        x: actorCenterX[idx] - _SEQ.activationWidth / 2 + xOffset,
-                        topY: top.startY,
-                        bottomY: messageY,
-                        width: _SEQ.activationWidth
+            for block in openBlocks {
+                for actor in [fromIdx, toIdx] {
+                    blockFrames[block]?.include(
+                        left: actorCenterX[actor] - actorWidths[actor] / 2 - _SEQ.blockPadX,
+                        right: actorCenterX[actor] + actorWidths[actor] / 2 + _SEQ.blockPadX
                     )
-                )
+                }
             }
-        }
-
-        messageY += isSelfMsg ? (_SEQ.selfMessageHeight + _SEQ.messageRowHeight) : _SEQ.messageRowHeight
-    }
-
-    for (actorId, stack) in activationStacks {
-        for item in stack {
-            let idx = actorIndex[actorId] ?? 0
-            let xOffset = Double(item.depth) * nestingOffset
-            activations.append(
-                SequenceActivation(
-                    actorId: actorId,
-                    x: actorCenterX[idx] - _SEQ.activationWidth / 2 + xOffset,
-                    topY: item.startY,
-                    bottomY: messageY - _SEQ.messageRowHeight / 2,
-                    width: _SEQ.activationWidth
-                )
-            )
-        }
-    }
-
-    let blocks: [PositionedSequenceBlock] = diagram.blocks.map { block in
-        let startMsg = block.startIndex < messages.count ? messages[block.startIndex] : nil
-        let endMsg = block.endIndex < messages.count ? messages[block.endIndex] : nil
-        let blockTop = (startMsg?.y ?? messageY) - _SEQ.blockPadTop
-        let blockBottom = (endMsg?.y ?? messageY) + _SEQ.blockPadBottom + 12
-
-        var involvedActors = Set<Int>()
-        if block.startIndex <= block.endIndex {
-            for mi in block.startIndex...block.endIndex where mi >= 0 && mi < diagram.messages.count {
-                let m = diagram.messages[mi]
-                involvedActors.insert(actorIndex[m.from] ?? 0)
-                involvedActors.insert(actorIndex[m.to] ?? 0)
+            if isSelf {
+                for block in openBlocks {
+                    blockFrames[block]?.include(
+                        left: message.x1,
+                        right: message.x1 + _SEQ.selfMessageLoopWidth + 8 + label.width + _SEQ.nestedBlockInset
+                    )
+                }
             }
-        }
-
-        if involvedActors.isEmpty {
-            for ai in 0..<diagram.actors.count {
-                involvedActors.insert(ai)
-            }
-        }
-
-        let minIdx = involvedActors.min() ?? 0
-        let maxIdx = involvedActors.max() ?? max(0, diagram.actors.count - 1)
-        let blockLeft = actorCenterX[minIdx] - actorWidths[minIdx] / 2 - _SEQ.blockPadX
-        let blockRight = actorCenterX[maxIdx] + actorWidths[maxIdx] / 2 + _SEQ.blockPadX
-
-        let positionedDividers: [PositionedSequenceBlockDivider] = block.dividers.map { divider in
-            let msg = divider.index < messages.count ? messages[divider.index] : nil
-            let msgY = msg?.y ?? messageY
-            var offset = 28.0
-
-            if !divider.label.isEmpty, let msg {
-                let divLabelText = "[\(divider.label)]"
-                let divLabelW = original_src_styles.estimateTextWidth(
-                    divLabelText,
-                    original_src_styles.FONT_SIZES.edgeLabel,
-                    original_src_styles.FONT_WEIGHTS.edgeLabel
-                )
-                let divLabelLeft = blockLeft + 8
-                let divLabelRight = divLabelLeft + divLabelW
-
-                let msgLabelW = original_src_styles.estimateTextWidth(
-                    msg.label,
-                    original_src_styles.FONT_SIZES.edgeLabel,
-                    original_src_styles.FONT_WEIGHTS.edgeLabel
-                )
-                let msgLabelLeft = msg.isSelf
-                    ? msg.x1 + 36
-                    : (msg.x1 + msg.x2) / 2 - msgLabelW / 2
-                let msgLabelRight = msgLabelLeft + msgLabelW
-
-                if divLabelRight > msgLabelLeft && divLabelLeft < msgLabelRight {
-                    offset = 36
+            if let precedingDivider {
+                let left = blockFrames[precedingDivider.block]?.left ?? 0
+                let dividerLabel = diagram.blocks[precedingDivider.block].dividers[precedingDivider.divider].label
+                if _dividerLabel(dividerLabel, at: left, overlaps: message) {
+                    blockFrames[precedingDivider.block]?.dividerYs[precedingDivider.divider]? -= 8
                 }
             }
 
-            return PositionedSequenceBlockDivider(y: msgY - offset, label: divider.label)
-        }
+            if msg.activate {
+                startActivation(msg.to, at: nextLineY)
+            }
+            if msg.deactivate {
+                endActivation(msg.from, at: nextLineY)
+            }
 
+            let extent = isSelf ? _SEQ.selfMessageHeight + label.extraHeight / 2 : 0
+            freeY = nextLineY + extent + 4
+            blockEndY = nextLineY + extent + 20
+            nextLineY += extent + _SEQ.messageRowHeight
+            contentBottom = nextLineY
+
+        case let .note(index):
+            guard index < diagram.notes.count else { continue }
+            let note = _positionNote(diagram.notes[index], y: freeY, actorIndex, actorCenterX, actorWidths)
+            notes.append(note)
+            for block in openBlocks {
+                blockFrames[block]?.include(
+                    left: note.x - _SEQ.nestedBlockInset,
+                    right: note.x + note.width + _SEQ.nestedBlockInset
+                )
+            }
+            let bottom = note.y + note.height
+            freeY = bottom + _SEQ.noteGap
+            blockEndY = freeY
+            nextLineY = max(nextLineY + note.height + 14, freeY + 20)
+            contentBottom = max(contentBottom, freeY)
+
+        case let .blockStart(index):
+            guard index < diagram.blocks.count else { continue }
+            openBlocks.append(index)
+            if let precedingDivider, !diagram.blocks[precedingDivider.block].dividers[precedingDivider.divider].label.isEmpty {
+                // The header would cover the divider's label.
+                nextLineY += 14
+            }
+            nextLineY += _SEQ.blockHeaderExtra
+            blockFrames[index] = _BlockFrame(top: nextLineY - _SEQ.blockPadTop)
+            freeY = nextLineY - 16
+            blockEndY = nextLineY - _SEQ.blockPadTop + _SEQ.blockHeaderExtra
+
+        case let .blockDivider(index, divider):
+            guard index < diagram.blocks.count, divider < diagram.blocks[index].dividers.count else { continue }
+            nextLineY += _SEQ.dividerExtra
+            blockFrames[index]?.dividerYs[divider] = nextLineY - 28
+            lastDivider = (index, divider)
+            freeY = nextLineY - 4
+            blockEndY = nextLineY
+
+        case let .blockEnd(index):
+            guard index < diagram.blocks.count, var frame = blockFrames[index] else { continue }
+            openBlocks.removeAll { $0 == index }
+            // An empty block spans all actors.
+            if frame.left > frame.right {
+                frame.include(
+                    left: actorCenterX[0] - actorWidths[0] / 2 - _SEQ.blockPadX,
+                    right: actorCenterX[actors.count - 1] + actorWidths[actors.count - 1] / 2 + _SEQ.blockPadX
+                )
+            }
+            frame.bottom = blockEndY
+            blockFrames[index] = frame
+            if let parent = openBlocks.last {
+                blockFrames[parent]?.include(
+                    left: frame.left - _SEQ.nestedBlockInset,
+                    right: frame.right + _SEQ.nestedBlockInset
+                )
+            }
+            freeY = frame.bottom + _SEQ.noteGap
+            blockEndY = frame.bottom + _SEQ.nestedBlockInset
+            nextLineY = max(nextLineY, frame.bottom + 20)
+            contentBottom = max(contentBottom, freeY)
+
+        case let .activate(actorId):
+            startActivation(actorId, at: messages.last?.y ?? actorY + _SEQ.actorHeight)
+
+        case let .deactivate(actorId):
+            endActivation(actorId, at: messages.last?.y ?? actorY + _SEQ.actorHeight)
+        }
+    }
+
+    for actor in diagram.actors {
+        while activationStacks[actor.id]?.isEmpty == false {
+            endActivation(actor.id, at: contentBottom - _SEQ.messageRowHeight / 2)
+        }
+    }
+
+    let blocks: [PositionedSequenceBlock] = diagram.blocks.indices.compactMap { index in
+        guard let frame = blockFrames[index] else { return nil }
+        let block = diagram.blocks[index]
         return PositionedSequenceBlock(
             type: block.type,
             label: block.label,
-            x: blockLeft,
-            y: blockTop,
-            width: blockRight - blockLeft,
-            height: blockBottom - blockTop,
-            dividers: positionedDividers
-        )
-    }
-
-    let notes: [PositionedSequenceNote] = diagram.notes.map { note in
-        let noteLines = note.text.components(separatedBy: "\n")
-        let nonEmpty = noteLines.isEmpty ? [""] : noteLines
-        let maxLineWidth = nonEmpty.map {
-            original_src_styles.estimateTextWidth(
-                $0,
-                original_src_styles.FONT_SIZES.edgeLabel,
-                original_src_styles.FONT_WEIGHTS.edgeLabel
-            )
-        }.max() ?? 0
-        let noteW = max(_SEQ.noteWidth, maxLineWidth + _SEQ.notePadding * 2)
-        let lineCount = Double(max(1, nonEmpty.count))
-        let lineHeight = ceil(original_src_styles.FONT_SIZES.edgeLabel)
-        let lineSpacing: Double = 4
-        let noteH = lineCount * lineHeight + max(0, lineCount - 1) * lineSpacing + _SEQ.notePadding * 2
-
-        let refMsg = note.afterIndex >= 0 && note.afterIndex < messages.count ? messages[note.afterIndex] : nil
-        let noteY = (refMsg?.y ?? actorY + _SEQ.actorHeight) + 4
-
-        let firstActorIdx = actorIndex[note.actorIds.first ?? ""] ?? 0
-        let noteX: Double
-        if note.position == "left" {
-            noteX = actorCenterX[firstActorIdx] - actorWidths[firstActorIdx] / 2 - noteW - _SEQ.noteGap
-        } else if note.position == "right" {
-            noteX = actorCenterX[firstActorIdx] + actorWidths[firstActorIdx] / 2 + _SEQ.noteGap
-        } else {
-            if note.actorIds.count > 1 {
-                let lastActorIdx = actorIndex[note.actorIds.last ?? ""] ?? firstActorIdx
-                noteX = (actorCenterX[firstActorIdx] + actorCenterX[lastActorIdx]) / 2 - noteW / 2
-            } else {
-                noteX = actorCenterX[firstActorIdx] - noteW / 2
+            x: frame.left,
+            y: frame.top,
+            width: frame.right - frame.left,
+            height: frame.bottom - frame.top,
+            dividers: block.dividers.indices.compactMap { divider in
+                frame.dividerYs[divider].map {
+                    PositionedSequenceBlockDivider(y: $0, label: block.dividers[divider].label)
+                }
             }
-        }
-
-        return PositionedSequenceNote(
-            text: note.text,
-            x: noteX,
-            y: noteY,
-            width: noteW,
-            height: noteH,
-            position: note.position,
-            actors: note.actorIds
         )
     }
 
-    let diagramBottom = messageY + _SEQ.padding
+    let diagramBottom = contentBottom + _SEQ.padding
 
     var globalMinX = _SEQ.padding
     var globalMaxX = 0.0
@@ -319,15 +320,9 @@ private func _layoutSequenceDiagramEntry(
         globalMaxX = max(globalMaxX, note.x + note.width)
     }
     for msg in messages where msg.isSelf {
-        let loopW = 30.0
         let labelPadding = 8.0
-        let labelLeft = msg.x1 + loopW + labelPadding
-        let labelWidth = original_src_styles.estimateTextWidth(
-            msg.label,
-            original_src_styles.FONT_SIZES.edgeLabel,
-            original_src_styles.FONT_WEIGHTS.edgeLabel
-        )
-        globalMaxX = max(globalMaxX, labelLeft + labelWidth + 8)
+        let labelLeft = msg.x1 + _SEQ.selfMessageLoopWidth + labelPadding
+        globalMaxX = max(globalMaxX, labelLeft + _measureLabel(msg.label).width + 8)
     }
 
     let shiftX = globalMinX < _SEQ.padding ? _SEQ.padding - globalMinX : 0
@@ -381,6 +376,72 @@ private func _layoutSequenceDiagramEntry(
         activations: shiftedActivations,
         blocks: shiftedBlocks,
         notes: shiftedNotes
+    )
+}
+
+private struct _BlockFrame {
+    var top: Double
+    var bottom: Double = 0
+    var left: Double = .infinity
+    var right: Double = -.infinity
+    var dividerYs: [Int: Double] = [:]
+
+    init(top: Double) {
+        self.top = top
+    }
+
+    mutating func include(left: Double, right: Double) {
+        self.left = min(self.left, left)
+        self.right = max(self.right, right)
+    }
+}
+
+private func _dividerLabel(_ label: String, at blockLeft: Double, overlaps message: PositionedSequenceMessage) -> Bool {
+    guard !label.isEmpty else { return false }
+    let left = blockLeft + 8
+    let right = left + _measureLabel("[\(label)]").width
+    let messageLabelWidth = _measureLabel(message.label).width
+    let messageLeft = message.isSelf
+        ? message.x1 + 36
+        : (message.x1 + message.x2) / 2 - messageLabelWidth / 2
+    return right > messageLeft && left < messageLeft + messageLabelWidth
+}
+
+private func _positionNote(
+    _ note: SequenceNote,
+    y: Double,
+    _ actorIndex: [String: Int],
+    _ actorCenterX: [Double],
+    _ actorWidths: [Double]
+) -> PositionedSequenceNote {
+    let lineCount = Double(note.text.components(separatedBy: "\n").count)
+    let lineHeight = ceil(original_src_styles.FONT_SIZES.edgeLabel)
+    let lineSpacing: Double = 4
+    let height = lineCount * lineHeight + (lineCount - 1) * lineSpacing + _SEQ.notePadding * 2
+
+    let first = actorIndex[note.actorIds.first ?? ""] ?? 0
+    let last = actorIndex[note.actorIds.last ?? ""] ?? first
+    let spanned = abs(actorCenterX[last] - actorCenterX[first])
+    let width = max(_SEQ.noteWidth, _measureLabel(note.text).width + _SEQ.notePadding * 2)
+
+    let x: Double
+    switch note.position {
+    case "left":
+        x = actorCenterX[first] - actorWidths[first] / 2 - width - _SEQ.noteGap
+    case "right":
+        x = actorCenterX[first] + actorWidths[first] / 2 + _SEQ.noteGap
+    default:
+        x = min(actorCenterX[first], actorCenterX[last]) + spanned / 2 - width / 2
+    }
+
+    return PositionedSequenceNote(
+        text: note.text,
+        x: x,
+        y: y,
+        width: width,
+        height: height,
+        position: note.position,
+        actors: note.actorIds
     )
 }
 

@@ -73,17 +73,60 @@ public struct AsciiSequenceDiagram {
     public var messages: [AsciiSequenceMessage]
     public var blocks: [AsciiSequenceBlock]
     public var notes: [AsciiSequenceNote]
+    /// The order to draw everything in. Derived from the indices of blocks and notes when empty.
+    public var statements: [SequenceStatement]
 
     public init(
         actors: [AsciiSequenceActor],
         messages: [AsciiSequenceMessage],
         blocks: [AsciiSequenceBlock] = [],
-        notes: [AsciiSequenceNote] = []
+        notes: [AsciiSequenceNote] = [],
+        statements: [SequenceStatement] = []
     ) {
         self.actors = actors
         self.messages = messages
         self.blocks = blocks
         self.notes = notes
+        self.statements = statements
+    }
+
+    fileprivate var orderedStatements: [SequenceStatement] {
+        guard statements.isEmpty else { return statements }
+        func notesAfter(_ index: Int) -> [SequenceStatement] {
+            notes.indices.filter { notes[$0].afterIndex == index }.map { .note($0) }
+        }
+        var result = notesAfter(-1)
+        for m in messages.indices {
+            // Blocks are stored in the order they close, so an outer block comes last.
+            result += blocks.indices.reversed().filter { blocks[$0].startIndex == m }.map { .blockStart($0) }
+            for b in blocks.indices {
+                result += blocks[b].dividers.indices
+                    .filter { blocks[b].dividers[$0].index == m }
+                    .map { .blockDivider(block: b, divider: $0) }
+            }
+            result.append(.message(m))
+            result += notesAfter(m)
+            result += blocks.indices.filter { blocks[$0].endIndex == m }.map { .blockEnd($0) }
+        }
+        return result
+    }
+}
+
+private struct AsciiSequenceBlockFrame {
+    var top: Int
+    var bottom: Int
+    var left: Int = .max
+    var right: Int = .min
+    var dividerYs: [Int: Int] = [:]
+
+    mutating func include(_ left: Int, _ right: Int) {
+        self.left = min(self.left, left)
+        self.right = max(self.right, right)
+    }
+
+    mutating func shift(_ dx: Int) {
+        left += dx
+        right += dx
     }
 }
 
@@ -118,11 +161,7 @@ public func renderSequenceAscii(
     _ colorMode: ColorMode? = nil,
     _ theme: AsciiTheme? = nil
 ) throws -> String {
-    let lines = text
-        .components(separatedBy: .newlines)
-        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-        .filter { !$0.isEmpty && !$0.hasPrefix("%%") }
-
+    let lines = MermaidSource.statements(in: text)
     let parsed = try parseSequenceDiagram(lines)
 
     let asciiActors = parsed.actors.map { actor in
@@ -165,12 +204,17 @@ public func renderSequenceAscii(
             actors: asciiActors,
             messages: asciiMessages,
             blocks: asciiBlocks,
-            notes: asciiNotes
+            notes: asciiNotes,
+            statements: parsed.statements
         ),
         config,
         colorMode,
         theme
     )
+}
+
+private func blockHeader(_ block: AsciiSequenceBlock) -> String {
+    block.label.map { "\(block.type) [\($0)]" } ?? block.type
 }
 
 public func renderSequenceAsciiDiagram(
@@ -237,77 +281,102 @@ public func renderSequenceAsciiDiagram(
 
     var msgArrowY: [Int] = Array(repeating: 0, count: diagram.messages.count)
     var msgLabelY: [Int] = Array(repeating: 0, count: diagram.messages.count)
-    var blockStartY: [Int: Int] = [:]
-    var blockEndY: [Int: Int] = [:]
-    var divYMap: [String: Int] = [:]
+    var blockFrames: [Int: AsciiSequenceBlockFrame] = [:]
+    var openBlocks: [Int] = []
     var notePositions: [AsciiSequenceNotePlacement] = []
 
     var curY = actorBoxH
 
-    if !diagram.messages.isEmpty {
-        for m in 0..<diagram.messages.count {
-            for b in 0..<diagram.blocks.count where diagram.blocks[b].startIndex == m {
-                curY += 2
-                blockStartY[b] = curY - 1
-            }
+    func includeInOpenBlocks(_ left: Int, _ right: Int) {
+        for b in openBlocks {
+            blockFrames[b]?.include(left, right)
+        }
+    }
 
-            for b in 0..<diagram.blocks.count {
-                let block = diagram.blocks[b]
-                for d in 0..<block.dividers.count where block.dividers[d].index == m {
-                    curY += 1
-                    divYMap["\(b):\(d)"] = curY
-                    curY += 1
-                }
-            }
+    for statement in diagram.orderedStatements {
+        switch statement {
+        case let .blockStart(b):
+            guard diagram.blocks.indices.contains(b) else { continue }
+            curY += 2
+            blockFrames[b] = AsciiSequenceBlockFrame(top: curY - 1, bottom: curY)
+            openBlocks.append(b)
 
+        case let .blockDivider(b, d):
+            guard blockFrames[b] != nil, diagram.blocks[b].dividers.indices.contains(d) else { continue }
+            curY += 1
+            blockFrames[b]?.dividerYs[d] = curY
+            curY += 1
+
+        case let .message(m):
+            guard diagram.messages.indices.contains(m) else { continue }
             curY += 1
             let msg = diagram.messages[m]
-            let isSelfMsg = msg.from == msg.to
             let msgLines = asciiLineCount(msg.label)
+            let from = llX[actorIdx[msg.from] ?? 0]
+            let to = llX[actorIdx[msg.to] ?? 0]
+            includeInOpenBlocks(min(from, to) - 4, max(from, to) + 4)
 
-            if isSelfMsg {
+            if msg.from == msg.to {
                 msgLabelY[m] = curY + 1
                 msgArrowY[m] = curY
                 curY += 2 + msgLines
+                includeInOpenBlocks(from, from + 8 + asciiMaxLineWidth(msg.label))
             } else {
                 msgLabelY[m] = curY
                 msgArrowY[m] = curY + msgLines
                 curY += msgLines + 1
             }
 
-            for note in diagram.notes where note.afterIndex == m {
-                curY += 1
-                let nLines = splitAsciiLines(note.text)
-                let nWidth = (nLines.map { $0.count }.max() ?? 0) + 4
-                let nHeight = nLines.count + 2
+        case let .note(n):
+            guard diagram.notes.indices.contains(n) else { continue }
+            let note = diagram.notes[n]
+            curY += 1
+            let nLines = splitAsciiLines(note.text)
+            let nWidth = (nLines.map { $0.count }.max() ?? 0) + 4
+            let nHeight = nLines.count + 2
 
-                let aIdx = actorIdx[note.actorIds.first ?? ""] ?? 0
-                var nx: Int
-                switch note.position {
-                case "left":
-                    nx = llX[aIdx] - nWidth - 1
-                case "right":
-                    nx = llX[aIdx] + 2
-                default:
-                    if note.actorIds.count >= 2 {
-                        let aIdx2 = actorIdx[note.actorIds[1]] ?? aIdx
-                        nx = Int(floor(Double(llX[aIdx] + llX[aIdx2]) / 2.0)) - Int(floor(Double(nWidth) / 2.0))
-                    } else {
-                        nx = llX[aIdx] - Int(floor(Double(nWidth) / 2.0))
-                    }
-                }
-                nx = max(0, nx)
-
-                notePositions.append(AsciiSequenceNotePlacement(x: nx, y: curY, width: nWidth, height: nHeight, lines: nLines))
-                curY += nHeight
+            let first = llX[actorIdx[note.actorIds.first ?? ""] ?? 0]
+            let last = actorIdx[note.actorIds.last ?? ""].map { llX[$0] } ?? first
+            let nx: Int
+            switch note.position {
+            case "left":
+                nx = first - nWidth - 1
+            case "right":
+                nx = first + 2
+            default:
+                nx = (first + last) / 2 - nWidth / 2
             }
 
-            for b in 0..<diagram.blocks.count where diagram.blocks[b].endIndex == m {
-                curY += 1
-                blockEndY[b] = curY
-                curY += 1
+            notePositions.append(AsciiSequenceNotePlacement(x: nx, y: curY, width: nWidth, height: nHeight, lines: nLines))
+            includeInOpenBlocks(nx - 2, nx + nWidth + 1)
+            curY += nHeight
+
+        case let .blockEnd(b):
+            guard var frame = blockFrames[b] else { continue }
+            openBlocks.removeAll { $0 == b }
+            if frame.left > frame.right {
+                frame.include((llX.first ?? 0) - 4, (llX.last ?? 0) + 4)
             }
+            // The header and divider labels are drawn on the frame itself.
+            let labels = [blockHeader(diagram.blocks[b])] + diagram.blocks[b].dividers.compactMap { $0.label.map { "[\($0)]" } }
+            frame.right = max(frame.right, frame.left + 2 + (labels.map(asciiMaxLineWidth).max() ?? 0))
+            curY += 1
+            frame.bottom = curY
+            curY += 1
+            blockFrames[b] = frame
+            includeInOpenBlocks(frame.left - 2, frame.right + 2)
+
+        case .activate, .deactivate:
+            continue
         }
+    }
+
+    // Notes and frames can reach past the first lifeline. Move everything right to fit them.
+    let leftmost = min(notePositions.map(\.x).min() ?? 0, blockFrames.values.map(\.left).min() ?? 0)
+    if leftmost < 0 {
+        for i in llX.indices { llX[i] -= leftmost }
+        for i in notePositions.indices { notePositions[i].x -= leftmost }
+        for b in blockFrames.keys { blockFrames[b]?.shift(-leftmost) }
     }
 
     curY += 1
@@ -321,12 +390,15 @@ public func renderSequenceAsciiDiagram(
     for msg in diagram.messages {
         if msg.from == msg.to {
             let fi = actorIdx[msg.from] ?? 0
-            let selfRight = llX[fi] + 6 + 2 + msg.label.count
+            let selfRight = llX[fi] + 6 + 2 + asciiMaxLineWidth(msg.label)
             totalW = max(totalW, selfRight + 1)
         }
     }
     for np in notePositions {
         totalW = max(totalW, np.x + np.width + 1)
+    }
+    for frame in blockFrames.values {
+        totalW = max(totalW, frame.right + 2)
     }
 
     var canvas = mkCanvas(totalW, max(0, totalH - 1))
@@ -482,23 +554,11 @@ public func renderSequenceAsciiDiagram(
 
     for b in 0..<diagram.blocks.count {
         let block = diagram.blocks[b]
-        guard let topY = blockStartY[b], let botY = blockEndY[b] else { continue }
-
-        var minLX = totalW
-        var maxLX = 0
-        if block.startIndex <= block.endIndex {
-            for m in block.startIndex...block.endIndex {
-                if m >= diagram.messages.count { break }
-                let msg = diagram.messages[m]
-                let f = actorIdx[msg.from] ?? 0
-                let t = actorIdx[msg.to] ?? 0
-                minLX = min(minLX, llX[min(f, t)])
-                maxLX = max(maxLX, llX[max(f, t)])
-            }
-        }
-
-        let bLeft = max(0, minLX - 4)
-        let bRight = min(totalW - 1, maxLX + 4)
+        guard let frame = blockFrames[b] else { continue }
+        let topY = frame.top
+        let botY = frame.bottom
+        let bLeft = frame.left
+        let bRight = frame.right
 
         setC(bLeft, topY, tl, .border)
         if bLeft + 1 < bRight {
@@ -508,8 +568,7 @@ public func renderSequenceAsciiDiagram(
         }
         setC(bRight, topY, tr, .border)
 
-        let hdrLabel = block.label.map { "\(block.type) [\($0)]" } ?? block.type
-        let hdrLines = splitAsciiLines(hdrLabel)
+        let hdrLines = splitAsciiLines(blockHeader(block))
         for (lineIdx, line) in hdrLines.enumerated() where topY + lineIdx < botY {
             for (i, ch) in line.enumerated() where bLeft + 1 + i < bRight {
                 setC(bLeft + 1 + i, topY + lineIdx, ch, .text)
@@ -532,7 +591,7 @@ public func renderSequenceAsciiDiagram(
         }
 
         for d in 0..<block.dividers.count {
-            guard let dY = divYMap["\(b):\(d)"] else { continue }
+            guard let dY = frame.dividerYs[d] else { continue }
             let dashChar: Character = useAscii ? "-" : "╌"
             setC(bLeft, dY, jl, .junction)
             if bLeft + 1 < bRight {
@@ -566,7 +625,8 @@ public func renderSequenceAsciiDiagram(
             let ly = np.y + 1 + l
             setC(np.x, ly, v, .border)
             setC(np.x + np.width - 1, ly, v, .border)
-            for (i, ch) in line.enumerated() {
+            // Pad the line so that the lifeline does not show through the note.
+            for (i, ch) in line.padding(toLength: np.width - 4, withPad: " ", startingAt: 0).enumerated() {
                 setC(np.x + 2 + i, ly, ch, .text)
             }
         }
