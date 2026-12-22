@@ -10,9 +10,18 @@ private typealias ParsedEdge = original_src_types.MermaidEdge
 private typealias ParsedSubgraph = original_src_types.MermaidSubgraph
 private typealias ParsedGraph = original_src_types.MermaidGraph
 
-private enum _ParserEntryError: Error {
+public enum FlowchartParserError: Error, LocalizedError, Equatable {
     case emptyDiagram
     case invalidHeader(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .emptyDiagram:
+            return "The diagram source is empty."
+        case let .invalidHeader(found):
+            return "Unknown diagram header '\(found)'. Expected 'graph', 'flowchart' or 'stateDiagram-v2', optionally followed by a direction (TD, TB, LR, RL, BT)."
+        }
+    }
 }
 
 private struct _WorkingGraph {
@@ -22,6 +31,9 @@ private struct _WorkingGraph {
     var edges: [ParsedEdge] = []
     var subgraphs: [ParsedSubgraph] = []
     var subgraphIds: Set<String> = []
+    /// The subgraph each node belongs to. A node lives in one subgraph only.
+    var nodeOwners: [String: ParsedSubgraph] = [:]
+    var placedSubgraphs: Set<ObjectIdentifier> = []
     var classDefs: [String: [String: String]] = [:]
     var classAssignments: [String: String] = [:]
     var nodeStyles: [String: [String: String]] = [:]
@@ -41,6 +53,24 @@ private struct _WorkingGraph {
             merged[k] = v
         }
         nodeStyles[id] = merged
+    }
+
+    /// Files a finished subgraph under its parent, or at the top level.
+    mutating func closeSubgraph(_ stack: inout [ParsedSubgraph]) {
+        guard let completed = stack.popLast() else { return }
+        completed.nodeIds.removeAll { id in
+            nodeOwners[id].map { $0 !== completed } ?? false
+        }
+        for id in completed.nodeIds {
+            nodeOwners[id] = completed
+        }
+        // A composite state that was opened again already has its place in the tree.
+        guard placedSubgraphs.insert(ObjectIdentifier(completed)).inserted else { return }
+        if let parent = stack.last {
+            parent.children.append(completed)
+        } else {
+            subgraphs.append(completed)
+        }
     }
 
     func toParsedGraph() -> ParsedGraph {
@@ -71,52 +101,67 @@ private struct _ConsumedNodeGroup {
     var remaining: String
 }
 
+/// Compiles a pattern literal. A pattern that does not compile is a bug in this file.
 private func _regex(_ pattern: String) -> NSRegularExpression {
-    guard let regex = try? NSRegularExpression(pattern: pattern) else {
-        assertionFailure("Invalid regex pattern: \(pattern)")
-        return NSRegularExpression()
+    do {
+        return try NSRegularExpression(pattern: pattern)
+    } catch {
+        preconditionFailure("Invalid regex pattern: \(pattern)")
     }
-    return regex
 }
 
-private let _arrowRegex = _regex(#"^(<)?(-->|-.->|==>|---|-\.-|===)(?:\|([^|]*)\|)?"#)
+/// Matches a link with an optional `|label|`. Links may be longer than the minimum (`---->`),
+/// and may end in a cross or circle (`--x`, `--o`), which are drawn without a head.
+private let _arrowRegex = _regex(
+    #"^(<)?(-{2,}>|-\.+->|={2,}>|-{2,}[xo](?=\s)|-{3,}|-\.+-|={3,})(?:\s*\|([^|]*)\|)?"#
+)
 
-/// Text-embedded label regex — matches "-- label -->", "-. label .->", "== label ==>" syntax.
+/// Matches a link with its label in the middle: `-- label -->`, `-. label .->`, `== label ==>`.
 /// Group 1: optional `<` for bidirectional
 /// Group 2: opening prefix (`--`, `-.`, `==`)
 /// Group 3: label text
-/// Group 4: closing arrow/line (`-->`, `---`, `.->`, `-.-`, `==>`, `===`)
-private let _textEmbeddedArrowRegex = _regex(#"^(<)?(--|-\.|==)\s+(.+?)\s+(-->|---|\.\->|-\.\-|==>|===)"#)
-private let _bareNodeRegex = _regex(#"^([\w-]+)"#)
+/// Group 4: closing arrow or line
+private let _textEmbeddedArrowRegexes: [NSRegularExpression] = [
+    _regex(#"^(<)?(--)\s*(.+?)\s*(-{2,}>|-{2,}[xo](?=\s)|-{3,})"#),
+    _regex(#"^(<)?(-\.)\s*(.+?)\s*(-?\.+->?)"#),
+    _regex(#"^(<)?(==)\s*(.+?)\s*(={2,}>|={3,})"#),
+]
+
+/// A hyphen or dot only belongs to an id when a word character follows it, so that
+/// the link in `A-->B` is not read as part of the id.
+private let _nodeId = #"^(\w+(?:[-.]\w+)*)"#
+private let _bareNodeRegex = _regex(_nodeId)
 private let _classShorthandRegex = _regex(#"^:::([\w][\w-]*)"#)
 
 private let _nodePatterns: [(regex: NSRegularExpression, shape: ParsedNodeShape)] = [
-    (_regex(#"^([\w-]+)\(\(\((.+?)\)\)\)"#), .doublecircle),
-    (_regex(#"^([\w-]+)\(\[(.+?)\]\)"#), .stadium),
-    (_regex(#"^([\w-]+)\(\((.+?)\)\)"#), .circle),
-    (_regex(#"^([\w-]+)\[\[(.+?)\]\]"#), .subroutine),
-    (_regex(#"^([\w-]+)\[\((.+?)\)\]"#), .cylinder),
-    (_regex(#"^([\w-]+)\[\/(.+?)\\\]"#), .trapezoid),
-    (_regex(#"^([\w-]+)\[\\(.+?)\/\]"#), .trapezoidAlt),
-    (_regex(#"^([\w-]+)>(.+?)\]"#), .asymmetric),
-    (_regex(#"^([\w-]+)\{\{(.+?)\}\}"#), .hexagon),
-    (_regex(#"^([\w-]+)\[(.+?)\]"#), .rectangle),
-    (_regex(#"^([\w-]+)\((.+?)\)"#), .rounded),
-    (_regex(#"^([\w-]+)\{(.+?)\}"#), .diamond),
+    (_nodePattern(#"\(\(\("#, #"\)\)\)"#), .doublecircle),
+    (_nodePattern(#"\(\["#, #"\]\)"#), .stadium),
+    (_nodePattern(#"\(\("#, #"\)\)"#), .circle),
+    (_nodePattern(#"\[\["#, #"\]\]"#), .subroutine),
+    (_nodePattern(#"\[\("#, #"\)\]"#), .cylinder),
+    (_nodePattern(#"\[\/"#, #"\\\]"#), .trapezoid),
+    (_nodePattern(#"\[\\"#, #"\/\]"#), .trapezoidAlt),
+    (_nodePattern(">", #"\]"#), .asymmetric),
+    (_nodePattern(#"\{\{"#, #"\}\}"#), .hexagon),
+    (_nodePattern(#"\["#, #"\]"#), .rectangle),
+    (_nodePattern(#"\("#, #"\)"#), .rounded),
+    (_nodePattern(#"\{"#, #"\}"#), .diamond),
 ]
+
+/// A quoted label is tried first because it may contain the closing bracket.
+private func _nodePattern(_ open: String, _ close: String) -> NSRegularExpression {
+    _regex(_nodeId + open + #"("[^"]*"|.+?)"# + close)
+}
 
 public func parseMermaid(_ text: String) throws -> MermaidGraph {
     try _parseMermaidEntry(text)
 }
 
 private func _parseMermaidEntry(_ text: String) throws -> MermaidGraph {
-    let lines = text
-        .components(separatedBy: CharacterSet(charactersIn: "\n;"))
-        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-        .filter { !$0.isEmpty && !$0.hasPrefix("%%") }
+    let lines = MermaidSource.statements(in: text)
 
     guard !lines.isEmpty else {
-        throw _ParserEntryError.emptyDiagram
+        throw FlowchartParserError.emptyDiagram
     }
 
     let header = lines[0]
@@ -136,17 +181,15 @@ private func _parseMermaidEntry(_ text: String) throws -> MermaidGraph {
 
 private func _parseFlowchart(_ lines: [String]) throws -> ParsedGraph {
     guard let header = lines.first else {
-        throw _ParserEntryError.invalidHeader("")
+        throw FlowchartParserError.invalidHeader("")
     }
 
-    guard let match = _regexGroups(#"^(?:graph|flowchart)\s+(TD|TB|LR|BT|RL)\s*$"#, header, caseInsensitive: true),
-          let dirToken = match[safe: 1],
-          let direction = _parseDirection(dirToken)
-    else {
-        throw _ParserEntryError.invalidHeader(header)
+    guard let match = _regexGroups(#"^(?:graph|flowchart)(?:\s+(TD|TB|LR|BT|RL))?\s*$"#, header, caseInsensitive: true) else {
+        throw FlowchartParserError.invalidHeader(header)
     }
 
-    var graph = _WorkingGraph(direction: direction)
+    // Mermaid lays out top-down when the header names no direction.
+    var graph = _WorkingGraph(direction: _parseDirection(match[safe: 1] ?? "") ?? .TD)
     var subgraphStack: [ParsedSubgraph] = []
 
     if lines.count <= 1 {
@@ -156,22 +199,11 @@ private func _parseFlowchart(_ lines: [String]) throws -> ParsedGraph {
     // Pre-scan: collect all subgraph IDs so forward-referenced subgraphs aren't
     // mistaken for bare nodes during edge parsing.
     for line in lines.dropFirst() {
-        if let subgraphMatch = _regexGroups(#"^subgraph\s+(.+)$"#, line),
-           let restRaw = subgraphMatch[safe: 1]
-        {
-            let rest = restRaw.trimmingCharacters(in: .whitespacesAndNewlines)
-            if let bracketMatch = _regexGroups(#"^([\w-]+)\s*\[(.+)\]$"#, rest),
-               let foundId = bracketMatch[safe: 1]
-            {
-                graph.subgraphIds.insert(foundId)
-            } else {
-                let id = rest
-                    .replacingOccurrences(of: #"\s+"#, with: "_", options: .regularExpression)
-                    .replacingOccurrences(of: #"[^\w]"#, with: "", options: .regularExpression)
-                graph.subgraphIds.insert(id)
-            }
+        if let (id, _) = _parseSubgraphHeader(line) {
+            graph.subgraphIds.insert(id)
         }
     }
+    var openedSubgraphIds = Set<String>()
 
     for line in lines.dropFirst() {
         if let classDefMatch = _regexGroups(#"^classDef\s+(\w+)\s+(.+)$"#, line),
@@ -182,7 +214,7 @@ private func _parseFlowchart(_ lines: [String]) throws -> ParsedGraph {
             continue
         }
 
-        if let classAssignMatch = _regexGroups(#"^class\s+([\w,-]+)\s+(\w+)$"#, line),
+        if let classAssignMatch = _regexGroups(#"^class\s+([\w.,-]+)\s+(\w+)$"#, line),
            let idsRaw = classAssignMatch[safe: 1],
            let className = classAssignMatch[safe: 2]
         {
@@ -192,7 +224,7 @@ private func _parseFlowchart(_ lines: [String]) throws -> ParsedGraph {
             continue
         }
 
-        if let styleMatch = _regexGroups(#"^style\s+([\w,-]+)\s+(.+)$"#, line),
+        if let styleMatch = _regexGroups(#"^style\s+([\w.,-]+)\s+(.+)$"#, line),
            let idsRaw = styleMatch[safe: 1],
            let propsRaw = styleMatch[safe: 2]
         {
@@ -234,60 +266,67 @@ private func _parseFlowchart(_ lines: [String]) throws -> ParsedGraph {
             continue
         }
 
-        if let subgraphMatch = _regexGroups(#"^subgraph\s+(.+)$"#, line),
-           let restRaw = subgraphMatch[safe: 1]
-        {
-            let rest = restRaw.trimmingCharacters(in: .whitespacesAndNewlines)
-            let id: String
-            let label: String
-
-            if let bracketMatch = _regexGroups(#"^([\w-]+)\s*\[(.+)\]$"#, rest),
-               let foundId = bracketMatch[safe: 1],
-               let foundLabel = bracketMatch[safe: 2]
-            {
-                id = foundId
-                label = original_src_multiline_utils.normalizeBrTags(foundLabel)
-            } else {
-                label = original_src_multiline_utils.normalizeBrTags(rest)
-                id = rest
-                    .replacingOccurrences(of: #"\s+"#, with: "_", options: .regularExpression)
-                    .replacingOccurrences(of: #"[^\w]"#, with: "", options: .regularExpression)
+        if let (parsedId, label) = _parseSubgraphHeader(line) {
+            // Titles can repeat, or have no word characters to build an id from. The layout
+            // needs unique ids; `#` cannot occur in one the user wrote.
+            var id = parsedId
+            var suffix = 2
+            while id.isEmpty || openedSubgraphIds.contains(id) {
+                id = "\(parsedId)#\(suffix)"
+                suffix += 1
             }
-
-            graph.subgraphIds.insert(id)
+            openedSubgraphIds.insert(id)
             subgraphStack.append(ParsedSubgraph(id: id, label: label, nodeIds: [], children: [], direction: nil))
             continue
         }
 
         if line == "end" {
-            let completed = subgraphStack.popLast()
-            if let completed {
-                if !subgraphStack.isEmpty {
-                    subgraphStack[subgraphStack.count - 1].children.append(completed)
-                } else {
-                    graph.subgraphs.append(completed)
-                }
-            }
+            graph.closeSubgraph(&subgraphStack)
             continue
         }
 
         _parseEdgeLine(line, graph: &graph, subgraphStack: &subgraphStack)
     }
 
+    // A missing `end` should not make the group disappear.
+    while !subgraphStack.isEmpty {
+        graph.closeSubgraph(&subgraphStack)
+    }
+
     return graph.toParsedGraph()
+}
+
+private func _parseSubgraphHeader(_ line: String) -> (id: String, label: String)? {
+    guard let match = _regexGroups(#"^subgraph(?:\s+(.+))?$"#, line) else { return nil }
+    let title = (match[safe: 1] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+    if let bracketMatch = _regexGroups(#"^([\w-]+)\s*\[(.+)\]$"#, title),
+       let id = bracketMatch[safe: 1],
+       let label = bracketMatch[safe: 2]
+    {
+        return (id, original_src_multiline_utils.normalizeBrTags(label))
+    }
+
+    let id = title
+        .replacingOccurrences(of: #"\s+"#, with: "_", options: .regularExpression)
+        .replacingOccurrences(of: #"[^\w]"#, with: "", options: .regularExpression)
+    return (id, original_src_multiline_utils.normalizeBrTags(title))
 }
 
 private func _parseStateDiagram(_ lines: [String]) throws -> ParsedGraph {
     var graph = _WorkingGraph(direction: .TD)
 
     var compositeStack: [ParsedSubgraph] = []
-    var compositeStateIds = Set<String>()
+    var composites: [String: ParsedSubgraph] = [:]
     var startCount = 0
     var endCount = 0
 
     if lines.count <= 1 {
         return graph.toParsedGraph()
     }
+
+    // Pre-scan: a transition may name a composite state before it is declared.
+    let compositeStateIds = Set(lines.dropFirst().compactMap { _parseCompositeHeader($0)?.id })
 
     for line in lines.dropFirst() {
         if let dirMatch = _regexGroups(#"^direction\s+(TD|TB|LR|BT|RL)\s*$"#, line, caseInsensitive: true),
@@ -323,36 +362,34 @@ private func _parseStateDiagram(_ lines: [String]) throws -> ParsedGraph {
             continue
         }
 
-        if let compositeMatch = _regexGroups(#"^state\s+(?:\"([^\"]+)\"\s+as\s+)?([\w\p{L}]+)\s*\{$"#, line),
-           let id = compositeMatch[safe: 2]
-        {
-            let raw1 = compositeMatch[safe: 1]
-            let label = (raw1?.isEmpty == false) ? raw1! : id
-            compositeStack.append(ParsedSubgraph(id: id, label: label, nodeIds: [], children: [], direction: nil))
-            compositeStateIds.insert(id)
-            graph.nodesById.removeValue(forKey: id)
-            graph.nodeOrder.removeAll { $0 == id }
+        if let (id, label) = _parseCompositeHeader(line) {
+            if let existing = composites[id], !compositeStack.contains(where: { $0 === existing }) {
+                // Declared again: carry on filling the same state.
+                compositeStack.append(existing)
+                continue
+            }
+            var uniqueId = id
+            var suffix = 2
+            while composites[uniqueId] != nil {
+                uniqueId = "\(id)#\(suffix)"
+                suffix += 1
+            }
+            let composite = ParsedSubgraph(id: uniqueId, label: label, nodeIds: [], children: [], direction: nil)
+            composites[uniqueId] = composite
+            compositeStack.append(composite)
             continue
         }
 
         if line == "}" {
-            let completed = compositeStack.popLast()
-            if let completed {
-                if !compositeStack.isEmpty {
-                    compositeStack[compositeStack.count - 1].children.append(completed)
-                } else {
-                    graph.subgraphs.append(completed)
-                }
-            }
+            graph.closeSubgraph(&compositeStack)
             continue
         }
 
-        if let aliasMatch = _regexGroups(#"^state\s+\"([^\"]+)\"\s+as\s+([\w\p{L}]+)\s*$"#, line),
+        if let aliasMatch = _regexGroups(#"^state\s+\"([^\"]+)\"\s+as\s+([\w\p{L}-]+)\s*$"#, line),
            let labelRaw = aliasMatch[safe: 1],
            let id = aliasMatch[safe: 2]
         {
-            let label = original_src_multiline_utils.normalizeBrTags(labelRaw)
-            _registerStateNode(&graph, &compositeStack, ParsedNode(id: id, label: label, shape: .rounded))
+            _describeState(&graph, &compositeStack, composites, compositeStateIds, id: id, label: labelRaw)
             continue
         }
 
@@ -398,37 +435,55 @@ private func _parseStateDiagram(_ lines: [String]) throws -> ParsedGraph {
            let id = descMatch[safe: 1],
            let labelRaw = descMatch[safe: 2]
         {
-            let label = original_src_multiline_utils.normalizeBrTags(labelRaw.trimmingCharacters(in: .whitespacesAndNewlines))
-            _registerStateNode(&graph, &compositeStack, ParsedNode(id: id, label: label, shape: .rounded))
+            _describeState(&graph, &compositeStack, composites, compositeStateIds, id: id, label: labelRaw)
             continue
         }
+    }
+
+    while !compositeStack.isEmpty {
+        graph.closeSubgraph(&compositeStack)
     }
 
     return graph.toParsedGraph()
 }
 
+private func _parseCompositeHeader(_ line: String) -> (id: String, label: String)? {
+    guard let match = _regexGroups(#"^state\s+(?:\"([^\"]+)\"\s+as\s+)?([\w\p{L}-]+)\s*\{$"#, line),
+          let id = match[safe: 2]
+    else {
+        return nil
+    }
+    let label = match[safe: 1] ?? ""
+    return (id, label.isEmpty ? id : original_src_multiline_utils.normalizeBrTags(label))
+}
+
+private func _describeState(
+    _ graph: inout _WorkingGraph,
+    _ stack: inout [ParsedSubgraph],
+    _ composites: [String: ParsedSubgraph],
+    _ compositeIds: Set<String>,
+    id: String,
+    label: String
+) {
+    let label = original_src_multiline_utils.normalizeBrTags(label.trimmingCharacters(in: .whitespacesAndNewlines))
+    guard !compositeIds.contains(id) else {
+        composites[id]?.label = label
+        return
+    }
+    _registerStateNode(&graph, &stack, ParsedNode(id: id, label: label, shape: .rounded))
+}
+
+/// Registers a state, replacing the placeholder a transition may have created for it earlier.
 private func _registerStateNode(_ graph: inout _WorkingGraph, _ compositeStack: inout [ParsedSubgraph], _ node: ParsedNode) {
-    let isNew = graph.nodesById[node.id] == nil
-    if isNew {
-        graph.upsertNode(node)
-    }
-    if !compositeStack.isEmpty {
-        let current = compositeStack[compositeStack.count - 1]
-        if !current.nodeIds.contains(node.id) {
-            current.nodeIds.append(node.id)
-        }
-    }
+    graph.upsertNode(node)
+    _trackInSubgraph(&compositeStack, node.id)
 }
 
 private func _ensureStateNode(_ graph: inout _WorkingGraph, _ compositeStack: inout [ParsedSubgraph], _ id: String) {
     if graph.nodesById[id] == nil {
-        _registerStateNode(&graph, &compositeStack, ParsedNode(id: id, label: id, shape: .rounded))
-    } else if !compositeStack.isEmpty {
-        let current = compositeStack[compositeStack.count - 1]
-        if !current.nodeIds.contains(id) {
-            current.nodeIds.append(id)
-        }
+        graph.upsertNode(ParsedNode(id: id, label: id, shape: .rounded))
     }
+    _trackInSubgraph(&compositeStack, id)
 }
 
 private func _parseStyleProps(_ propsStr: String) -> [String: String] {
@@ -470,11 +525,10 @@ private func _parseEdgeLine(_ line: String, graph: inout _WorkingGraph, subgraph
             let rawLabel = arrowMatch[safe: 3]?.trimmingCharacters(in: .whitespacesAndNewlines)
             edgeLabel = (rawLabel?.isEmpty == false) ? original_src_multiline_utils.normalizeBrTags(rawLabel!) : nil
             remaining = String(remaining.dropFirst(full.count)).trimmingCharacters(in: .whitespacesAndNewlines)
-            style = _arrowStyleFromOp(op)
+            style = _linkStyle(op)
             hasArrowEnd = op.hasSuffix(">")
-        } else if let teMatch = _regexMatch(_textEmbeddedArrowRegex, remaining),
+        } else if let teMatch = _textEmbeddedArrowRegexes.lazy.compactMap({ _regexMatch($0, remaining) }).first,
                   let full = teMatch[safe: 0],
-                  let openOp = teMatch[safe: 2],
                   let labelText = teMatch[safe: 3],
                   let closeOp = teMatch[safe: 4]
         {
@@ -483,7 +537,7 @@ private func _parseEdgeLine(_ line: String, graph: inout _WorkingGraph, subgraph
             let trimmedLabel = labelText.trimmingCharacters(in: .whitespacesAndNewlines)
             edgeLabel = trimmedLabel.isEmpty ? nil : original_src_multiline_utils.normalizeBrTags(trimmedLabel)
             remaining = String(remaining.dropFirst(full.count)).trimmingCharacters(in: .whitespacesAndNewlines)
-            style = _textArrowStyleFromOps(openOp, closeOp)
+            style = _linkStyle(closeOp)
             hasArrowEnd = closeOp.hasSuffix(">")
         } else {
             break
@@ -547,8 +601,13 @@ private func _consumeNode(_ text: String, graph: inout _WorkingGraph, subgraphSt
             continue
         }
 
-        let label = original_src_multiline_utils.normalizeBrTags(rawLabel)
-        _registerNode(&graph, &subgraphStack, ParsedNode(id: matchedId, label: label, shape: pattern.shape))
+        // `A[Label]` where A is a subgraph refers to the subgraph; a node with the same id
+        // would make every edge to it ambiguous.
+        if !graph.subgraphIds.contains(matchedId) {
+            let label = original_src_multiline_utils.normalizeBrTags(rawLabel)
+            graph.upsertNode(ParsedNode(id: matchedId, label: label, shape: pattern.shape))
+            _trackInSubgraph(&subgraphStack, matchedId)
+        }
         id = matchedId
         remaining = String(text.dropFirst(full.count))
         break
@@ -560,8 +619,11 @@ private func _consumeNode(_ text: String, graph: inout _WorkingGraph, subgraphSt
        let bareId = bare[safe: 1]
     {
         id = bareId
-        if graph.nodesById[bareId] == nil && !graph.subgraphIds.contains(bareId) {
-            _registerNode(&graph, &subgraphStack, ParsedNode(id: bareId, label: bareId, shape: .rectangle))
+        if !graph.subgraphIds.contains(bareId) {
+            if graph.nodesById[bareId] == nil {
+                graph.upsertNode(ParsedNode(id: bareId, label: bareId, shape: .rectangle))
+            }
+            _trackInSubgraph(&subgraphStack, bareId)
         }
         remaining = String(text.dropFirst(full.count))
     }
@@ -581,14 +643,6 @@ private func _consumeNode(_ text: String, graph: inout _WorkingGraph, subgraphSt
     return _ConsumedNode(id: nodeId, remaining: remaining)
 }
 
-private func _registerNode(_ graph: inout _WorkingGraph, _ subgraphStack: inout [ParsedSubgraph], _ node: ParsedNode) {
-    let isNew = graph.nodesById[node.id] == nil
-    if isNew {
-        graph.upsertNode(node)
-    }
-    _trackInSubgraph(&subgraphStack, node.id)
-}
-
 private func _trackInSubgraph(_ subgraphStack: inout [ParsedSubgraph], _ nodeId: String) {
     if !subgraphStack.isEmpty {
         let current = subgraphStack[subgraphStack.count - 1]
@@ -598,19 +652,9 @@ private func _trackInSubgraph(_ subgraphStack: inout [ParsedSubgraph], _ nodeId:
     }
 }
 
-private func _textArrowStyleFromOps(_ openOp: String, _ closeOp: String) -> ParsedEdgeStyle {
-    if openOp == "-." || closeOp == ".->" || closeOp == "-.-" { return .dotted }
-    if openOp == "==" || closeOp == "==>" || closeOp == "===" { return .thick }
-    return .solid
-}
-
-private func _arrowStyleFromOp(_ op: String) -> ParsedEdgeStyle {
-    if op == "-.->" || op == "-.-" {
-        return .dotted
-    }
-    if op == "==>" || op == "===" {
-        return .thick
-    }
+private func _linkStyle(_ op: String) -> ParsedEdgeStyle {
+    if op.contains(".") { return .dotted }
+    if op.contains("=") { return .thick }
     return .solid
 }
 

@@ -12,11 +12,11 @@ open class original_src_text_metrics {
     private static let VERY_WIDE_CHARS: Set<Character> = Set("WM".map { $0 })
     private static let SEMI_NARROW_PUNCT: Set<Character> = Set("()[]{}\\/-\"`".map { $0 })
     private static let EMOJI_REGEX: NSRegularExpression = {
-        guard let regex = try? NSRegularExpression(pattern: #"[\p{Emoji_Presentation}\p{Extended_Pictographic}]"#) else {
-            assertionFailure("Invalid emoji regex")
-            return NSRegularExpression()
+        do {
+            return try NSRegularExpression(pattern: #"[\p{Emoji_Presentation}\p{Extended_Pictographic}]"#)
+        } catch {
+            preconditionFailure("Invalid emoji regex")
         }
-        return regex
     }()
 
     public static let LINE_HEIGHT_RATIO: Double = 1.3
