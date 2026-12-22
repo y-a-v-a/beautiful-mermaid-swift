@@ -105,6 +105,22 @@ final class ImageRenderingTests: XCTestCase {
         }
     }
 
+    func testImageHasThePixelsOfItsScale() throws {
+        // The height of this diagram is not a whole number of points.
+        let source = "graph TD\nA --> B"
+        let layout = try MermaidRenderer.layout(source)
+        for scale in [1, 2, 3] as [CGFloat] {
+            let renderer = MermaidImageRenderer(theme: whiteTheme)
+            renderer.scale = scale
+            let image = try XCTUnwrap(renderer.renderImage(from: source))
+            let png = try XCTUnwrap(renderer.renderPNG(from: source).flatMap(BMImage.init(data:)))
+            for cgImage in [image.cgImage, png.cgImage] {
+                XCTAssertEqual(cgImage?.width, Int((layout.width * scale).rounded(.up)), "\(scale)")
+                XCTAssertEqual(cgImage?.height, Int((layout.height * scale).rounded(.up)), "\(scale)")
+            }
+        }
+    }
+
     func testImageWithSizeUsesTheScale() throws {
         let renderer = MermaidImageRenderer(theme: whiteTheme)
         renderer.scale = 3

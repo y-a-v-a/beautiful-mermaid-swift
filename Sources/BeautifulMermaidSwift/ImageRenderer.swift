@@ -179,7 +179,12 @@ public final class MermaidImageRenderer {
         _fillBackground(of: context, in: canvas)
         draw(context)
 
-        return context.makeImage().map { NSImage(cgImage: $0, size: size) }
+        guard let cgImage = context.makeImage() else { return nil }
+        let bitmap = NSBitmapImageRep(cgImage: cgImage)
+        bitmap.size = size
+        let image = NSImage(size: size)
+        image.addRepresentation(bitmap)
+        return image
         #endif
     }
 

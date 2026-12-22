@@ -93,7 +93,10 @@ extension BMBezierPath {
 
 extension NSImage {
     public var cgImage: CGImage? {
-        cgImage(forProposedRect: nil, context: nil, hints: nil)
+        // The method below can return a copy with one pixel per point, so prefer the bitmap itself.
+        let bitmaps = representations.compactMap { $0 as? NSBitmapImageRep }
+        return bitmaps.max { $0.pixelsWide < $1.pixelsWide }?.cgImage
+            ?? cgImage(forProposedRect: nil, context: nil, hints: nil)
     }
 }
 

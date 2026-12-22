@@ -26,20 +26,21 @@ jobs:
         run: swift test --skip-build
       - name: Upload the rendered samples
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: visual-report
           path: visual-report.html
 
   ios:
-    name: iOS build
+    name: iOS build and test
     runs-on: macos-15-intel
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - name: Build library
+      - name: Test in the simulator
         run: >
-          xcodebuild build
+          xcodebuild test
           -scheme BeautifulMermaid
-          -destination 'generic/platform=iOS Simulator'
+          -destination 'platform=iOS Simulator,name=iPhone 16'
           CODE_SIGNING_ALLOWED=NO
