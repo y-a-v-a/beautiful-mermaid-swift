@@ -686,6 +686,7 @@ MIT License — see [LICENSE](LICENSE) for details.
 
 ## Acknowledgments
 
+- [beautiful-mermaid-swift](https://github.com/lukilabs/beautiful-mermaid-swift) — Original Swift port by Craft, of which this is a fork
 - [beautiful-mermaid](https://github.com/lukilabs/beautiful-mermaid) — Original TypeScript implementation by Craft
 - [elk-swift](https://github.com/lukilabs/elk-swift) — ELK layout engine, Swift port of Eclipse Layout Kernel
 - [Mermaid](https://mermaid.js.org/) — Diagramming syntax specification
