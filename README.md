@@ -644,6 +644,10 @@ let image = try MermaidRenderer.renderImage(
 )
 ```
 
+### SVG Fonts
+
+SVG output uses Inter, and JetBrains Mono in class and ER diagrams. It names these fonts but does not load them, so a viewer that does not have them shows its system font. If you place the SVG inline in a web page, you can load the fonts with the CSS of that page.
+
 ### Layout Configuration
 
 ```swift
